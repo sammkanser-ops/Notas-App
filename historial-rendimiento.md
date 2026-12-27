@@ -418,3 +418,4 @@ Orden sugerido: P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8. Cada punto 
 - **`index.html`:** añadidas etiquetas meta de app web móvil (`apple-mobile-web-app-capable`, `mobile-web-app-capable`, `apple-mobile-web-app-status-bar-style`, `apple-mobile-web-app-title`, `theme-color` sincronizado con `T.pn` en `applyTheme()`).
 - **Repositorio limpio:** añadidos `.gitignore` (excluye `Apk/`, `Diseños/`, `Trace/`, carpetas `*archive*`, `*.kra`, `*.ora`, `*.apk`, `*.gz`, `Lexend/*.zip` e `index-*.html`) y `README.md`.
 - **Remoto:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`, listo para GitHub Pages). — Kai
+- **Notas del parche (`v1.1.0`, `<style id="p9">`, sin `mask` ni `box-shadow`):** añadidos `APP_VER`, `PATCH`, `showPatch()` y `checkPatch()` (guarda `notas_v1_ver` en `localStorage` para mostrarse una sola vez tras cada actualización, y botón **«Novedades (v1.1.0)»** en el menú lateral para reabrirla). — Kai

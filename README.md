@@ -3,7 +3,7 @@
 Aplicación de notas visuales tipo mapa mental/nodos en un solo archivo HTML, pensada para PC, tablet y teléfono (Android e iPhone).
 
 ## Abrir en el navegador
-Próximamente disponible en: **https://sammkanser-ops.github.io/Notas-App/**
+Abrir directamente en: **https://sammkanser-ops.github.io/Notas-App/**
 
 ### Instalar como app en el teléfono
 - **iPhone (Safari):** abre el enlace → **Compartir** → **Agregar a pantalla de inicio**.
