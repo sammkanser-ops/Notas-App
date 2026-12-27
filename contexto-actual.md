@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-Q.3.html` (**`v1.2.3`** — 27-12-2026)
+- **Versión actual:** `index.html` / `index-R.html` (**`v1.3.0`** — 27-12-2026)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -63,13 +63,14 @@
 - **`index-Q.2` (`v1.2.2` — P11 A.4: abrir `.knts` con un toque en APK):** añadido `b64ToU8`, `importarLinkRaw` y `abrirArchivoUri(url)` (deduplica URI en 1,5 s, pre-chequeo de tamaño con `FS.stat` >65 MB, lee `content://` / `file://` binario sin `directory` ni `encoding`, valida contenido vía `desempacar()`, despacha a `importarProyecto()` o `restaurarRespaldo()` extraído de `fc.onchange` y soporta `https://...#p=...`); conectado `App.addListener('appUrlOpen')` y `App.getLaunchUrl()` al arrancar (saltando `checkPatch()` si hay URI entrante); `C:\notas-app\scripts\patch-android.js` parchea de forma idempotente los 3 `<intent-filter>` (`ACTION_VIEW` para `.knts` con/sin MIME y `content://` `application/octet-stream`). — Kai
 - **`index-Q.3` (`v1.2.3` — links cortos `?s=` con Cloudflare Workers + KV):** desplegado Worker `notas-links` (`cloudflare-worker/worker.js` + `wrangler.jsonc`, TTL **7 días**, máx. 5 MB gzip, valida origen permitido y cabecera `1f 8b`, logs + traces); `crearLinkCorto(p)` sube `.knts` sin nodos `img` ni sus enlaces y genera `https://sammkanser-ops.github.io/Notas-App/?s=<id>`; `compartirLink(p)` muestra modal avisando que el link dura **7 días** (y exclusión de imágenes con botón **Usar .knts** si corresponde), con fallback offline a `#p=` (`<= 16 000` chars); `abrirLink()` / `abrirArchivoUri()` / `hasPendingLink()` soportan `?s=<id>` (limpian URL con `history.replaceState`, avisan si venció en `404` y mantienen compatibilidad total con `#p=`). Confirmado funcionando en vivo por el usuario. — Kai
 - **Versión de escritorio Windows (`C:\notas-app-pc`, Electron + `electron-builder` NSIS):** reutiliza `index.html` (`v1.2.3`) **sin modificarlo**; `preload.js` (`contextIsolation`/`sandbox`) expone el puente `Capacitor.Plugins.{Filesystem,Share,App}` sobre IPC; `main.js` sirve `http://localhost/` sin puertos TCP abiertos, guarda en `Documentos\Notas\` (con imágenes completas), restringe `file://` externos a rutas abiertas por el usuario, y asocia la extensión `.knts` para abrir con doble clic (instancia única). Icono multi-tamaño `icon.ico` generado desde `C:\notas-app\assets\icon-only.png`. Instalador generado: `C:\notas-app-pc\dist\Notas App Setup 1.2.3.exe` (116,0 MB). Actualización futura en 1 comando: `npm.cmd run build` (sincroniza `index.html` y `version` en `package.json`). — Kai
+- **`index-R` (`v1.3.0` — Macroproyecto y Matriz Parte 1: proyecto `Matriz`):** nuevo tipo `type: 'matrix'` en `#fabw` (`#addX`), usable en teléfono, tablet y PC; `mkMatrix()` y `normMatrix()` garantizan mínimo **3×5**, máximo **2 bloques por casilla** (1 ocupa toda la casilla, 2 se dividen en mitades iguales) y enlaces saneados; cuadrícula `#mxv` desplazable con encabezados `sticky` (doble toque para editar), `+`/`×` con confirmación si hay bloques, arrastre con fantasma `#mxGh` (creado bajo demanda, sin `box-shadow` ni `mask` nuevos), 1 toque selecciona / 2 toques edita texto, reutiliza `#bc` (líneas ortogonales HTML en `#mxLn`), `#ba` (crear bloque), `#bk`/`#fpcp` (color persistente en `db.folC`), `#bs` (selección múltiple) y `#bd` / `Delete` (borrar); compatible con `.knts`, `?s=` y tabla Markdown en `aMd()`. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- Probar en Windows el instalador `C:\notas-app-pc\dist\Notas App Setup 1.2.3.exe` (guardado en `Documentos\Notas\`, imágenes completas, link corto `?s=` y doble clic en `.knts`).
-- **Siguiente etapa grande:** **Macroproyecto y Matriz** (`idea-mega-proyecto.md`) cuando vuelvas a revisarlo con Giselle.
+- **Siguiente etapa — Macroproyecto (`index-R.1` / `v1.3.1`, Parte 2):** `type: 'macro'` uniendo 1 Matriz + `maps[]` (1 mapa base sin bloque + mapas nacidos desde bloques con nombre independiente; borrar bloque borra su mapa con confirmación), vista dividida en tablet/PC, 2 filas de pestañas inferiores, convivencia con hojas de texto, menú lateral mixto y modo solo lectura por pestañas en teléfono.
+- Para actualizar el `.exe` de Windows con `v1.3.0`: `cd C:\notas-app-pc` y `npm.cmd run build` (y cuando el usuario pase el PNG nuevo, regenerar `icon.ico`).
 - **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
 
 — Kai
