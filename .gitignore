@@ -1,0 +1,13 @@
+Apk/
+Diseños/
+Trace/
+Informacion dada por Giselle (Claude)/
+*archive*/
+*Archive*/
+Lexend/*.zip
+Lexend/Codigo lexend.txt
+*.kra
+*.ora
+*.apk
+*.gz
+index-*.html
