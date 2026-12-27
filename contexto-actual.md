@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-P.5.1.html` (**`v1.1.8`** — 27-12-2026)
+- **Versión actual:** `index.html` / `index-Q.html` (**`v1.2.0`** — 27-12-2026)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
@@ -56,12 +56,14 @@
 - **`index-P.3` (`v1.1.5` — P10 Lote 4):** `sizeTitle()` recalculado tras `document.fonts.ready`; `#bnf` busca hueco libre con `gFree(..., true)` y centra la vista si queda fuera; `#ci.oninput` actualiza incrementalmente solo nodos/cables/hojas afectados (`applyCol`) y guarda en `onchange`; `cleanHtml()` avisa antes de recortar a 500 000 caracteres; copia previa a restaurar avisa si hubo imágenes `miss`/`skip` y rota conservando solo las últimas 5 copias automáticas. — Kai
 - **`index-P.4` (`v1.1.6` — P10 Lote 5):** consolidados los 15 bloques `<style>` en un único `<style>` respetando exactamente el orden de cascada y eliminados los sprites base64 antiguos/sobrescritos sin uso (`511 332 B → 383 147 B`, ahorro **125,2 KB**; `data:image/png` de 64 → **8 vivos**: `--lu`, `--mbn`, `--b0`, `--b1`, `--cb`, `.ic`, `.gb.gk`, `.gb.ge`; conservados los 3 SVGs CSS `.gr`, `.sbox .ir`, `--tgs` y ambas fuentes Lexend TTF). — Kai
 - **`index-P.5` (`v1.1.7` — selector propio de carpetas + centrado de menú del mapa):** movidos `h2v`/`v2h` a helpers compartidos; añadida paleta persistente `db.folC` (8 colores recientes en `norm()`/`meta.json`); `#bk` abre selector propio `#fpcp` (clases `.pcp`, sin `mask` ni `box-shadow` nuevos) con paleta de 8 colores + cuadro HSV/HEX en vivo mediante `applyCol()` (guarda una vez al confirmar/cerrar y se cierra con Android `backButton`); centrados los 3 círculos de `--sh` en `y=231.1` (`201.4`/`231.1`/`260.8`) y `#fl` en `top: 21%`. — Kai
-- **`index-P.5.1` (`v1.1.8` — fix *tiles* GPU en `#fpcp`):** `#fpcp` aislado con `box-shadow:none;border:1px solid var(--bd);will-change:transform;contain:layout paint`; durante el arrastre en `.sv`/`.hu`/`.hex`, `fpSet()` solo actualiza `--fc` del contorno de selección en `#selL` (`fpPreview`, fuera de `#wd`), y `fpCommit()` aplica `applyCol()` a nodos y cables en `#wd` una sola vez al soltar/confirmar/cerrar. — Kai
+- **`index-P.5.1` (`v1.1.8` — fix *tiles* GPU en `#fpcp`):** `#fpcp` aislado con `box-shadow:none;border:1px solid var(--bd);will-change:transform;contain:layout paint`; durante el arrastre en `.sv`/`.hu`/`.hex`, `fpSet()` solo actualiza `--fc` del contorno de selección en `#selL` (`fpPreview`, fuera de `#wd`), y `fpCommit()` aplica `applyCol()` a nodos y cables en `#wd` una sola vez al soltar/confirmar/cerrar. **Confirmado en tablet (`Trace-20261227T165445.json.gz`, 20,58 s: `Paint`/`Layout`/`RasterTask` >16,7 ms = 0, `ev:pointermove` p90 1,78 ms).** — Kai
+- **`index-Q` (`v1.2.0` — P11 Parte A: formato `.knts` y compartir nativo):** cabecera `{formato:'knts', version:1, tipo:'proyecto'|'respaldo'}` con `CompressionStream('gzip')` + deltas sin pérdida (0,1 px) en trazos (`encFolders`/`decFolders`); `desempacar()` detecta gzip (`1f 8b`) con tope de tamaño en streaming, sigue leyendo `.json` antiguos y avisa «Actualiza la app» si `version > 1`; `guardar()` comparte `.knts` vía `@capacitor/share` (`CACHE` + `FS.getUri`, fallback a `respaldos/`) en APK y `navigator.share` / descarga en web; selectores sin `accept` restrictivo y avisos claros para imágenes en web. Archivos internos (`Notas/proyectos/*.json`, `.bak`, copia previa a restaurar) sin cambios. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **P10 y mejoras de interfaz completados en `v1.1.8`.** Pendiente confirmar en APK que desaparecieron los cuadritos de color al arrastrar `#fpcp`.
+- **P11 Parte B (`index-Q.1` / `v1.2.1`):** botón **«Compartir por link»** (`https://sammkanser-ops.github.io/Notas-App/#p=...` con `deflate-raw` + `base64url`, sin imágenes, aviso sobre 4.000 chars y `abrirLink()` al iniciar / `hashchange`).
+- **Para activar compartir nativo en APK:** ejecutar `npm install @capacitor/share` y `npx cap sync android` en el proyecto de Android Studio.
 
 — Kai
