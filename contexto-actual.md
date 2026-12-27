@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-P.2.1.html` (**`v1.1.4`** — 27-12-2026)
+- **Versión actual:** `index.html` / `index-P.3.html` (**`v1.1.5`** — 27-12-2026)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
@@ -53,18 +53,13 @@
 - **`index-P.1` (`v1.1.2` — P10 Lote 2, verificado en APK):** copia previa real en `Notas/respaldos/` antes de restaurar (aborta si falla), respaldo `.json` con imágenes base64 embebidas y restauración automática, copias `.bak` + recuperación en `fsLoad()`, modo solo lectura `fsErr` si fallan archivos y filtro de `null` en `norm()`.
 - **`index-P.2` (`v1.1.3` — P10 Lote 3):** `.bak` mediante `FS.copy` nativo sin doble cruce JS↔Android, guardado web con retardo + IndexedDB (con migración desde `localStorage`), `syncTxt()` aplazado 200 ms con `flushAllTxt()` y spinner de carga en botones de respaldo.
 - **`index-P.2.1` (`v1.1.4` — correcciones a P.2 de Giselle):** `fsBad` en `fsFlush()` protege el `.bak` sano si `writeFile` trunca y falla en reintentos (proyecto y `meta.json`); marca monotónica (`ts` en IndexedDB + `notas_v1_ts` en `localStorage`) para que `webLoad()` cargue siempre la copia más reciente y sincronice a IndexedDB; `webReady` bloquea `save()` hasta terminar `webLoad()`. — Kai
+- **`index-P.3` (`v1.1.5` — P10 Lote 4):** `sizeTitle()` recalculado tras `document.fonts.ready`; `#bnf` busca hueco libre con `gFree(..., true)` y centra la vista si queda fuera; `#ci.oninput` actualiza incrementalmente solo nodos/cables/hojas afectados (`applyCol`) y guarda en `onchange`; `cleanHtml()` avisa antes de recortar a 500 000 caracteres; copia previa a restaurar avisa si hubo imágenes `miss`/`skip` y rota conservando solo las últimas 5 copias automáticas. — Kai
 
 ---
 
 ## 4. Pendientes de P10 (según `plan-pendientes-P10-para-kai.md`)
 
-- **Lote 4 (`index-P.3` / `v1.1.4`) — Ajustes menores:**
-  1. `sizeTitle()`: recalcular tras `document.fonts.ready`.
-  2. `#bnf`: buscar hueco libre para carpetas nuevas (adaptar `gFree`).
-  3. `#ci.oninput`: actualizar solo los nodos y cables afectados; guardar en `change`.
-  4. `cleanHtml()`: avisar antes de recortar a 500 000 caracteres.
-  5. Copia previa a restaurar: avisar si se omitieron imágenes (`miss`/`skip`) y rotar conservando solo las últimas copias automáticas.
-- **Lote 5 (`index-P.4` / `v1.1.5`) — Limpieza:**
+- **Lote 5 (`index-P.4` / `v1.1.6`) — Limpieza:**
   - Consolidar bloques `<style>` y retirar sprites base64 sin uso (comparar capturas oscuro/claro para evitar regresiones).
 
 — Kai
