@@ -2,7 +2,8 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-Q.2.html` (**`v1.2.2`** — 27-12-2026)
+- **Versión actual:** `index.html` / `index-Q.3.html` (**`v1.2.3`** — 27-12-2026)
+- **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
@@ -60,13 +61,13 @@
 - **`index-Q` (`v1.2.0` — P11 Parte A: formato `.knts` y compartir nativo):** cabecera `{formato:'knts', version:1, tipo:'proyecto'|'respaldo'}` con `CompressionStream('gzip')` + deltas sin pérdida (0,1 px) en trazos (`encFolders`/`decFolders`); `desempacar()` detecta gzip (`1f 8b`) con tope de tamaño en streaming, sigue leyendo `.json` antiguos y avisa «Actualiza la app» si `version > 1`; `guardar()` comparte `.knts` vía `@capacitor/share` (`CACHE` + `FS.getUri`, fallback a `respaldos/`) en APK y `navigator.share` / descarga en web; selectores sin `accept` restrictivo y avisos claros para imágenes en web. Archivos internos (`Notas/proyectos/*.json`, `.bak`, copia previa a restaurar) sin cambios. — Kai
 - **`index-Q.1` (`v1.2.1` — P11 Parte B: compartir proyecto por link y botones separados):** separados en `sheet(p)` **«Guardar proyecto (.knts)»** (`exportarProyecto(p, false)` → copia local en `Notas/respaldos/`) y **«Compartir archivo (.knts)»** (`exportarProyecto(p, true)` → `CACHE` + `@capacitor/share`); añadido **«Compartir por link»** (`crearLink`/`compartirLink` con `URL_PUBLICA + '#p='` en `deflate-raw` + `base64url`, excluye nodos `img` y sus conexiones sin mutar `p`, avisa si había imágenes o si supera `4 000` chars con acceso directo a `.knts`, envía vía `SH.share` / `navigator.share` o portapapeles/modal); `abrirLink()` al iniciar (tras `menu()`, saltando `checkPatch()` si llega `#p=`) y en `hashchange` limpia el hash con `history.replaceState`, descomprime con tope `LINK_MAX` (10 MB), valida `version <= 1` y pasa a `importarProyecto()`. — Kai
 - **`index-Q.2` (`v1.2.2` — P11 A.4: abrir `.knts` con un toque en APK):** añadido `b64ToU8`, `importarLinkRaw` y `abrirArchivoUri(url)` (deduplica URI en 1,5 s, pre-chequeo de tamaño con `FS.stat` >65 MB, lee `content://` / `file://` binario sin `directory` ni `encoding`, valida contenido vía `desempacar()`, despacha a `importarProyecto()` o `restaurarRespaldo()` extraído de `fc.onchange` y soporta `https://...#p=...`); conectado `App.addListener('appUrlOpen')` y `App.getLaunchUrl()` al arrancar (saltando `checkPatch()` si hay URI entrante); `C:\notas-app\scripts\patch-android.js` parchea de forma idempotente los 3 `<intent-filter>` (`ACTION_VIEW` para `.knts` con/sin MIME y `content://` `application/octet-stream`). — Kai
+- **`index-Q.3` (`v1.2.3` — links cortos `?s=` con Cloudflare Workers + KV):** desplegado Worker `notas-links` (`cloudflare-worker/worker.js` + `wrangler.jsonc`, TTL **7 días**, máx. 5 MB gzip, valida origen permitido y cabecera `1f 8b`, logs + traces); `crearLinkCorto(p)` sube `.knts` sin nodos `img` ni sus enlaces y genera `https://sammkanser-ops.github.io/Notas-App/?s=<id>`; `compartirLink(p)` muestra modal avisando que el link dura **7 días** (y exclusión de imágenes con botón **Usar .knts** si corresponde), con fallback offline a `#p=` (`<= 16 000` chars); `abrirLink()` / `abrirArchivoUri()` / `hasPendingLink()` soportan `?s=<id>` (limpian URL con `history.replaceState`, avisan si venció en `404` y mantienen compatibilidad total con `#p=`). — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **Links cortos (`?s=<código>`) con Cloudflare Workers + KV:** subir proyectos comprimidos con dibujos (imágenes siguen siendo exclusivas de `.knts`/APK) y devolver enlace corto; esperando cuenta de Cloudflare del usuario.
+- Confirmar en Web y APK los links cortos `?s=<id>` (creación, aviso de 7 días y apertura con dibujos grandes).
 - **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
-- Confirmar en APK compilado con el nuevo `AndroidManifest.xml` la apertura de `.knts` con un toque desde WhatsApp / Archivos.
 
 — Kai
