@@ -3,7 +3,7 @@
 > Nomenclatura (27-12-2026, según archivos del usuario): el rediseño P7 es la serie K (`K`, `K.1`–`K.5`) + serie N (`N`, `N.1`), P4 es la serie L (`L`, `L.1`–`L.5`), P6 es la serie M (`M`, `M.1`–`M.2`), P8 se divide en `OA` (mini notas + `A−`/`A+`) y `OB` (nodo de título), P9 es la publicación en GitHub Pages (`index.html`), y P10 es la serie P (`index-P`, `index-P.1`…).
 
 Período: 16–27 de diciembre de 2026. Meta: app lista para marzo.
-Versión base recomendada para continuar: **`index.html` / `index-P.1.html`** (`v1.1.2`, P10 Lote 2: respaldo seguro con imágenes, `.bak` y modo solo lectura). Anterior estable: **`index-P.html`** (`v1.1.1`, P10 Lote 1).
+Versión base recomendada para continuar: **`index.html` / `index-P.2.html`** (`v1.1.3`, P10 Lote 3: `.bak` por `FS.copy`, guardado web con retardo + IndexedDB, `syncTxt` a 200 ms y spinner de respaldo). Anterior estable: **`index-P.1.html`** (`v1.1.2`, P10 Lote 2, verificado en APK).
 
 ---
 
@@ -435,4 +435,13 @@ Orden sugerido: P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8. Cada punto 
 - **#4 (modo de emergencia solo lectura, `fsErr`):** si `fsLoad()` falla en APK, activa `fsErr=true`, bloquea `save()` (con aviso limitado cada 10 s), `importarProyecto()` y restauración de respaldos para evitar escrituras invisibles en `localStorage`, manteniendo visible el contenido cacheado y la exportación de respaldo.
 - **Gravedad baja (`norm()`):** elimina `d.imagenes` antes de devolver `db` y filtra entradas `null`/no-objeto en `d.projects`, `p.folders` y `p.groups`.
 - **Notas del parche:** `APP_VER` subido a `'1.1.2'`. Sin `mask` ni `box-shadow` nuevos.
-- **Verificación:** `node --check` exitoso en ambos `<script>`, igualdad byte a byte `index.html` = `index-P.1.html` y pruebas unitarias Node (`verify_p1.js`) con mocks de `FS`/`localStorage` para #1–#4 y `norm()`. — Kai
+- **Verificación:** `node --check` exitoso en ambos `<script>`, igualdad byte a byte `index.html` = `index-P.1.html` y pruebas unitarias Node (`verify_p1.js`) con mocks de `FS`/`localStorage` para #1–#4 y `norm()`. **Paso 0 confirmado en APK por el usuario** (restauración con copia previa, respaldo con imágenes, recuperación `.bak`, «Atrás» por capas, palma + lápiz y deshacer persistente). — Kai
+
+### index-P.2.html (`v1.1.3`) — P10 Lote 3: coste de guardado (`.bak` nativo, web IndexedDB + retardo, `syncTxt` 200 ms y spinner) (27-12-2026)
+- Base: `index.html` / `index-P.1.html` (`v1.1.2`, plan de Giselle en `Informacion dada por Giselle (Claude)/plan-pendientes-P10-para-kai.md`, Lote 3 + pedido del usuario en Paso 0). Copia local `index-P.2.html` (excluida por `.gitignore`) y publicada en `index.html` (`main`).
+- **`.bak` sin doble cruce JS↔Android (`fsMakeBak()`):** en `fsFlush()`, antes de sobrescribir un proyecto o `meta.json`, borra el `.bak` antiguo (mientras el archivo principal sigue intacto) y ejecuta `FS.copy` nativo directo en disco; si `FS.copy` no está disponible o falla, mantiene el respaldo por `FS.writeFile(fallbackJson)`. Nunca deja un instante sin copia válida en disco.
+- **#8 Guardado web con retardo + IndexedDB (`idbOpen`/`idbGet`/`idbSet`/`webLoad`/`webSchedule`/`webFlush`):** en navegador/GitHub Pages `save()` agrupa escrituras (350–900 ms; tope 10 s), vuelca en `visibilitychange`, `pagehide` y `menu()`, y guarda en IndexedDB (`notas_db_v1`, claves `main`/`prev`) superando el límite de ~5 MB. Migra automáticamente datos previos de `localStorage` en el primer arranque y cae a `localStorage` si IndexedDB no está disponible (con espejo síncrono `<4 MB` en `pagehide`/`visibilitychange`).
+- **`syncTxt()` aplazado (~200 ms):** `mkSheet()` difiere `cleanHtml()`/`save()` 200 ms al escribir y expone `d._ft` / `flushAllTxt()` para volcar inmediatamente en `blur`, cambio de tamaño/minimizar/cerrar hoja, cambio de proyecto, `backButton`, `appStateChange`, `visibilitychange` y `pagehide`.
+- **Indicador de carga en respaldo (`.bkb.busy` / `.sp` en `<style id="p9">`):** spinner CSS ligero (sin `mask` ni `box-shadow`) junto a «Descargar respaldo (.json)» y «Cargar respaldo» con bloqueo `bkBusy` contra doble toque y pausa de 30 ms para pintar el giro antes de serializar respaldos pesados con imágenes.
+- **Notas del parche:** `APP_VER` subido a `'1.1.3'`. Sin `mask` ni `box-shadow` nuevos.
+- **Verificación:** `node --check` en ambos `<script>`, igualdad byte a byte `index.html` = `index-P.2.html`, y pruebas unitarias Node (`verify_p2.js`) verificando `FS.copy` en `.bak` + fallback, `webLoad` migración + IndexedDB + retardo/flush en `pagehide`, `syncTxt` debounce + `flushAllTxt`, y spinner `setBusy`. — Kai
