@@ -246,24 +246,32 @@ const _mh=Math.max(96,Math.max(f.ins,f.outs)*22+16);if(f.kind=='title'){f.sheet=
 return d}
 function load(){for(const k of[K,K+'_prev']){try{const v=localStorage.getItem(k);if(v){const d=JSON.parse(v);if(d&&d.projects)return norm(d)}}catch(e){}}return{tags:[],projects:[]}}
 const NAT=!!(window.Capacitor&&typeof Capacitor.isNativePlatform=='function'&&Capacitor.isNativePlatform());const FS=NAT&&Capacitor.Plugins?Capacitor.Plugins.Filesystem:null;let FSOK=false,fsErr=false;
-let saveErr=0,idbDb=null,idbOk=false,wbT=0,wb0=0,wbDirty=false,wbLast='';
+let saveErr=0,idbDb=null,idbOk=false,webReady=false,wbT=0,wb0=0,wbDirty=false,wbLast='',wbSeq=0;
 function idbOpen(){return new Promise((res,rej)=>{if(typeof indexedDB=='undefined'){rej(new Error('no idb'));return}const r=indexedDB.open('notas_db_v1',1);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('kv'))r.result.createObjectStore('kv')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error||new Error('idb open'))})}
 function idbGet(k){return new Promise((res,rej)=>{try{const tx=idbDb.transaction('kv','readonly'),r=tx.objectStore('kv').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}})}
 function idbSet(k,v){return new Promise((res,rej)=>{try{const tx=idbDb.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error('idb abort'))}catch(e){rej(e)}})}
-async function webLoad(){const ls=load();try{idbDb=await idbOpen();idbOk=true;for(const k of['main','prev']){const raw=await idbGet(k);if(typeof raw=='string'&&raw){try{const d=JSON.parse(raw);if(d&&d.projects){wbLast=raw;return norm(d)}}catch(e){}}}if(ls.projects.length||ls.tags.length||ls.theme){const j=JSON.stringify(ls);wbLast=j;try{await idbSet('main',j)}catch(e){}}}catch(e){idbOk=false}return ls}
-function lsWrite(j){try{if(Date.now()-lp>6e4){const p=localStorage.getItem(K);if(p){try{localStorage.setItem(K+'_prev',p)}catch(e){}}lp=Date.now()}}catch(e){}
-try{localStorage.setItem(K,j);saveErr=0;return true}catch(e){}
-try{localStorage.removeItem(K+'_prev');localStorage.setItem(K,j);saveErr=0;return true}catch(e){}
+function idbSetMain(j,ts){return new Promise((res,rej)=>{try{const tx=idbDb.transaction('kv','readwrite'),st=tx.objectStore('kv');st.put(j,'main');st.put(ts,'ts');tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error('idb abort'))}catch(e){rej(e)}})}
+async function webLoad(){const ls=load(),lsHas=!!(ls.projects.length||ls.tags.length||ls.theme);let lsTs=0;try{lsTs=+(localStorage.getItem(K+'_ts')||0)||0}catch(e){}
+try{idbDb=await idbOpen();idbOk=true;let idbData=null,idbRaw='',idbTs=0;
+const mRaw=await idbGet('main');if(typeof mRaw=='string'&&mRaw){try{const d=JSON.parse(mRaw);if(d&&d.projects){idbData=norm(d);idbRaw=mRaw;idbTs=+(await idbGet('ts')||0)||0}}catch(e){}}
+if(!idbData){const pRaw=await idbGet('prev');if(typeof pRaw=='string'&&pRaw){try{const d=JSON.parse(pRaw);if(d&&d.projects){idbData=norm(d);idbRaw=pRaw;idbTs=0}}catch(e){}}}
+if(idbData&&lsHas&&lsTs>idbTs){wbSeq=lsTs;wbLast=JSON.stringify(ls);try{await idbSetMain(wbLast,lsTs)}catch(e){}return ls}
+if(idbData){wbSeq=Math.max(idbTs,lsTs);wbLast=idbRaw;return idbData}
+if(lsHas){wbSeq=Math.max(lsTs,Date.now());wbLast=JSON.stringify(ls);try{await idbSetMain(wbLast,wbSeq)}catch(e){}return ls}
+wbSeq=lsTs}catch(e){idbOk=false;wbSeq=lsTs}return ls}
+function lsWrite(j,ts){try{if(Date.now()-lp>6e4){const p=localStorage.getItem(K);if(p){try{localStorage.setItem(K+'_prev',p)}catch(e){}}lp=Date.now()}}catch(e){}
+try{localStorage.setItem(K,j);if(ts)localStorage.setItem(K+'_ts',String(ts));saveErr=0;return true}catch(e){}
+try{localStorage.removeItem(K+'_prev');localStorage.setItem(K,j);if(ts)localStorage.setItem(K+'_ts',String(ts));saveErr=0;return true}catch(e){}
 return false}
 function webSchedule(){clearTimeout(wbT);if(!wb0)wb0=Date.now();wbT=setTimeout(()=>webFlush(false),Date.now()-wb0>1e4?300:(cur?900:350))}
-function webFlush(syncOnly){clearTimeout(wbT);wbT=0;wb0=0;if(!wbDirty||fsErr||FSOK)return;wbDirty=false;const j=JSON.stringify(db);
+function webFlush(syncOnly){clearTimeout(wbT);wbT=0;wb0=0;if(!webReady||!wbDirty||fsErr||FSOK)return;wbDirty=false;const j=JSON.stringify(db);wbSeq=Math.max(Date.now(),wbSeq+1);const ts=wbSeq;
 if(idbOk){if(Date.now()-lp>6e4){if(wbLast)idbSet('prev',wbLast).catch(()=>{});lp=Date.now()}wbLast=j;
-idbSet('main',j).then(()=>{saveErr=0}).catch(()=>{if(!lsWrite(j)&&(!saveErr||Date.now()-saveErr>15000)){saveErr=Date.now();aviso('No se pudo guardar: almacenamiento lleno. Descarga un respaldo.')}});
-if(syncOnly&&j.length<4e6){try{localStorage.setItem(K,j)}catch(e){}}return}
-if(!lsWrite(j)&&(!saveErr||Date.now()-saveErr>15000)){saveErr=Date.now();aviso('No se pudo guardar: almacenamiento lleno. Descarga un respaldo.')}}
+idbSetMain(j,ts).then(()=>{saveErr=0}).catch(()=>{if(!lsWrite(j,ts)&&(!saveErr||Date.now()-saveErr>15000)){saveErr=Date.now();aviso('No se pudo guardar: almacenamiento lleno. Descarga un respaldo.')}});
+if(syncOnly&&j.length<4e6){try{localStorage.setItem(K,j);localStorage.setItem(K+'_ts',String(ts))}catch(e){}}return}
+if(!lsWrite(j,ts)&&(!saveErr||Date.now()-saveErr>15000)){saveErr=Date.now();aviso('No se pudo guardar: almacenamiento lleno. Descarga un respaldo.')}}
 function save(){if(fsErr){if(!saveErr||Date.now()-saveErr>10000){saveErr=Date.now();aviso('Modo solo lectura: sin acceso a archivos, los cambios no se guardan.')}return}
 if(FSOK){if(cur)fsDirty.add(cur.id);else fsAll=true;fsSchedule();return}
-wbDirty=true;webSchedule()}
+if(!webReady)return;wbDirty=true;webSchedule()}
 function modal(body,ok,label){const m=document.createElement('div');m.className='md';m.innerHTML='<div class="bx">'+body+'<div class="rw"><button class="no">Cancelar</button><button class="ok">'+(label||'Aceptar')+'</button></div></div>';document.body.append(m);m.querySelector('.no').onclick=()=>m.remove();m.querySelector('.ok').onclick=()=>{if(ok(m)!==false)m.remove()};return m}
 const ask=(msg,fn)=>modal('<div>'+esc(msg)+'</div>',()=>{fn()},'Confirmar');
 const tag=id=>db.tags.find(t=>t.id==id);
@@ -318,8 +326,8 @@ const sync=()=>{w.querySelectorAll('input[data-k]').forEach(i=>{i.value=curT[i.d
 w.querySelectorAll('input[data-k]').forEach(i=>i.oninput=()=>{curT[i.dataset.k]=_h6(i.value)||TH0[i.dataset.k];i.previousElementSibling.textContent=curT[i.dataset.k];applyTheme(curT)});
 w.querySelectorAll('[data-pr]').forEach(b=>b.onclick=()=>{Object.assign(curT,THP[+b.dataset.pr][1]);sync()});
 w.querySelector('#thR').onclick=()=>{Object.assign(curT,TH0);sync()}},()=>applyTheme(prev))}
-const APP_VER='1.1.3';
-const PATCH=['Guardado más rápido en Android: las copias .bak se copian directamente en disco sin reescribir el archivo dos veces.','Versión web más fluida y con mucha más capacidad: guardado con retardo y migración automática a IndexedDB (sin límite de 5 MB).','Escritura más fluida en notas largas: el saneado del formato se agrupa cada 200 ms y se guarda al cerrar o cambiar de app.','Indicador de carga animado junto a «Descargar respaldo» y «Cargar respaldo» mientras procesa imágenes grandes.'];
+const APP_VER='1.1.4';
+const PATCH=['Android: si una escritura falla a medias (p. ej. por falta de espacio), el reintento protege la copia .bak sana sin sobrescribirla.','Web: se compara la marca temporal entre IndexedDB y localStorage para cargar siempre el cambio más reciente tras cerrar rápido.','Web: se bloquea el guardado hasta terminar la carga inicial para evitar sobrescribir datos.'];
 function showPatch(){const m=document.createElement('div');m.className='md';m.innerHTML='<div class="bx"><div class="pn-h"><b>Novedades</b><span class="pn-v">v'+esc(APP_VER)+'</span></div><ul class="pn-l">'+PATCH.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><div class="rw"><button class="ok">Entendido</button></div></div>';const close=()=>{try{localStorage.setItem(K+'_ver',APP_VER)}catch(_){}m.remove()};m.querySelector('.ok').onclick=close;m.onclick=e=>{if(e.target===m)close()};document.body.append(m)}
 function checkPatch(){try{if(localStorage.getItem(K+'_ver')!==APP_VER)showPatch()}catch(_){}}
 let bkBusy=false;
@@ -760,7 +768,7 @@ const up=e=>{ps.delete(e.pointerId);if(ps.size<2)g=null};addEventListener('point
 window.addEventListener('error',e=>{const m=String(e.message||'');if(!m||/ResizeObserver|Script error/i.test(m))return;try{aviso('Error: '+m.slice(0,90))}catch(_){}});
 window.addEventListener('unhandledrejection',e=>{try{aviso('Error: '+String(e.reason&&e.reason.message||e.reason||'').slice(0,90))}catch(_){}});
 // ===== Guardado en archivos reales (solo dentro de la app Android; en el navegador sigue usando localStorage) =====
-let DIR='DOCUMENTS';const ROOT='Notas',lastF=new Map();let lastMeta='',wt2=0,busy=false,again=false,wt0=0,ptrDn=0,fsAll=true,fsNeedFix=false;const fsDirty=new Set();
+let DIR='DOCUMENTS';const ROOT='Notas',lastF=new Map(),fsBad=new Set();let lastMeta='',wt2=0,busy=false,again=false,wt0=0,ptrDn=0,fsAll=true,fsNeedFix=false;const fsDirty=new Set();
 const fname=p=>(String(p.name||'Proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').trim().slice(0,40)||'Proyecto')+'__'+p.id+'.json';
 const msg=e=>String(e&&(e.message||e)||'').slice(0,80);
 async function fsMk(path){try{await FS.mkdir({path,directory:DIR,recursive:true})}catch(e){if(!/exist/i.test(msg(e)))throw e}}
@@ -768,7 +776,7 @@ async function fsInit(){
 try{const p=await FS.checkPermissions();if(p&&p.publicStorage&&p.publicStorage!=='granted')await FS.requestPermissions()}catch(e){}
 const tryDir=async d=>{DIR=d;await fsMk(ROOT+'/proyectos');await FS.writeFile({path:ROOT+'/.probe',data:'1',directory:DIR,encoding:'utf8'})};
 try{await tryDir('DOCUMENTS')}catch(e){await tryDir('DATA');aviso('Sin acceso a Documentos: se guarda en la carpeta privada de la app')}}
-async function fsLoad(){await fsInit();fsNeedFix=false;
+async function fsLoad(){await fsInit();fsNeedFix=false;fsBad.clear();
 let meta={tags:[],order:[]},metaRec=false;try{meta=JSON.parse((await FS.readFile({path:ROOT+'/meta.json',directory:DIR,encoding:'utf8'})).data)}catch(e){try{meta=JSON.parse((await FS.readFile({path:ROOT+'/meta.json.bak',directory:DIR,encoding:'utf8'})).data);metaRec=true;fsNeedFix=true}catch(e2){}}
 if(!meta||typeof meta!='object')meta={tags:[],order:[]};if(metaRec)aviso('Se recuperaron etiquetas y ajustes desde copia .bak');
 let names=[];try{names=(await FS.readdir({path:ROOT+'/proyectos',directory:DIR})).files.map(f=>typeof f=='string'?{name:f,mt:0}:{name:f.name,mt:+f.mtime||0})}catch(e){}
@@ -789,12 +797,12 @@ async function fsMakeBak(srcPath,dstBak,fallbackJson){if(typeof FS.copy=='functi
 async function fsFlush(){clearTimeout(wt2);wt0=0;if(busy){again=true;return}busy=true;
 try{do{again=false;const full=fsAll||!cur,dirty=new Set(fsDirty);fsAll=false;fsDirty.clear();const ids=new Set();
 for(const p of db.projects){ids.add(p.id);const l=lastF.get(p.id);if(!full&&l&&!dirty.has(p.id))continue;const file=fname(p),j=JSON.stringify(p);
-if(!l||l.json!==j||l.file!==file){if(l&&l.json)await fsMakeBak(ROOT+'/proyectos/'+l.file,ROOT+'/proyectos/'+file+'.bak',l.json);await FS.writeFile({path:ROOT+'/proyectos/'+file,data:j,directory:DIR,encoding:'utf8'});
+if(!l||l.json!==j||l.file!==file){if(l&&l.json&&!fsBad.has(p.id))await fsMakeBak(ROOT+'/proyectos/'+l.file,ROOT+'/proyectos/'+file+'.bak',l.json);fsBad.add(p.id);await FS.writeFile({path:ROOT+'/proyectos/'+file,data:j,directory:DIR,encoding:'utf8'});fsBad.delete(p.id);
 if(l&&l.file!==file){try{await FS.deleteFile({path:ROOT+'/proyectos/'+l.file,directory:DIR})}catch(e){}try{await FS.deleteFile({path:ROOT+'/proyectos/'+l.file+'.bak',directory:DIR})}catch(e){}}lastF.set(p.id,{file,json:j})}}
 for(const[id,l]of[...lastF]){if(!ids.has(id)){try{await FS.deleteFile({path:ROOT+'/proyectos/'+l.file,directory:DIR})}catch(e){}try{await FS.deleteFile({path:ROOT+'/proyectos/'+l.file+'.bak',directory:DIR})}catch(e){}lastF.delete(id)}}
 {const refs=new Set();db.projects.forEach(p=>p.folders.forEach(f=>{if(f.kind=='img'&&f.img)refs.add(f.img)}));if(imgKeep)imgKeep=false;else for(const n of[...lastImgs])if(!refs.has(n)){try{await FS.deleteFile({path:ROOT+'/'+IMG+'/'+n,directory:DIR})}catch(e){}imc.delete(n)}lastImgs=refs}
 const meta=JSON.stringify({v:1,tags:db.tags,order:db.projects.map(p=>p.id),theme:db.theme||null,penC:db.penC||null,tagC:db.tagC||null});
-if(meta!==lastMeta){if(lastMeta)await fsMakeBak(ROOT+'/meta.json',ROOT+'/meta.json.bak',lastMeta);await FS.writeFile({path:ROOT+'/meta.json',data:meta,directory:DIR,encoding:'utf8'});lastMeta=meta}
+if(meta!==lastMeta){if(lastMeta&&!fsBad.has('__meta'))await fsMakeBak(ROOT+'/meta.json',ROOT+'/meta.json.bak',lastMeta);fsBad.add('__meta');await FS.writeFile({path:ROOT+'/meta.json',data:meta,directory:DIR,encoding:'utf8'});fsBad.delete('__meta');lastMeta=meta}
 }while(again)}catch(e){fsAll=true;if(!saveErr||Date.now()-saveErr>15000){saveErr=Date.now();aviso('No se pudo guardar en archivos: '+msg(e))}}
 busy=false}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){flushAllTxt();if(FS&&FSOK){fsAll=true;fsFlush()}else if(!FS)webFlush(true)}});
@@ -813,5 +821,5 @@ if(cur){const sh=$('#shs').lastElementChild;if(sh){const xb=sh.querySelector('.h
 A.addListener('appStateChange',s=>{if(!s.isActive){flushAllTxt();if(FSOK)fsFlush()}})}
 penScroll($('#list'));penScroll($('#tgp'));
 if(FS){db={tags:[],projects:[]};fsLoad().then(d=>{db=d;FSOK=true;try{if(!localStorage.getItem(K+'_m')){localStorage.setItem(K+'_m','1');if(!d.projects.length){const o=load();if(o.projects.length){db=o;aviso('Se importaron '+o.projects.length+' proyecto(s) del almacenamiento anterior');fsSchedule()}}}}catch(e){}if(fsNeedFix){fsNeedFix=false;fsAll=true;fsSchedule()}applyTheme(db.theme);menu();checkPatch()}).catch(e=>{fsErr=true;db=load();applyTheme(db.theme);menu();checkPatch();aviso('Sin acceso a archivos ('+msg(e)+'): modo solo lectura para no perder cambios. Reabre la app o descarga un respaldo.')})}
-else{db={tags:[],projects:[]};webLoad().then(d=>{db=d;applyTheme(db.theme);menu();checkPatch()})}
+else{db={tags:[],projects:[]};webLoad().then(d=>{db=d;webReady=true;applyTheme(db.theme);menu();checkPatch()})}
 </script><script>(()=>{const S=document.getElementById('shs'),B=document.body,c=()=>B.classList.toggle('cov',!!S.querySelector(innerWidth>=700?'.sh.full:not(.txt)':'.sh.full'));new MutationObserver(c).observe(S,{childList:true,subtree:false,attributes:false});addEventListener('resize',c);c()})()</script></body></html>
