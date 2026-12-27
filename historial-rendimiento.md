@@ -1,9 +1,9 @@
 # Historial de optimización y pendientes — Aplicación de notas
 
-> Nomenclatura (26-12-2026, según archivos del usuario): el rediseño P7 es la serie K (`K`, `K.1`–`K.5`) + serie N (`N`, `N.1`), P4 es la serie L (`L`, `L.1`–`L.5`), P6 es la serie M (`M`, `M.1`–`M.2`) y P8 se divide en `OA` (mini notas + `A−`/`A+`) y `OB` (nodo de título).
+> Nomenclatura (27-12-2026, según archivos del usuario): el rediseño P7 es la serie K (`K`, `K.1`–`K.5`) + serie N (`N`, `N.1`), P4 es la serie L (`L`, `L.1`–`L.5`), P6 es la serie M (`M`, `M.1`–`M.2`), P8 se divide en `OA` (mini notas + `A−`/`A+`) y `OB` (nodo de título), P9 es la publicación en GitHub Pages (`index.html`), y P10 es la serie P (`index-P`, `index-P.1`…).
 
-Período: 16–21 de diciembre de 2026. Meta: app lista para marzo.
-Versión base recomendada para continuar: **`index-OA.html`** (pendiente de prueba; P8 parte A: mini notas + `A−`/`A+`). Anterior estable: **`index-N.1.html`** (P7 ajustes de tema y modo claro).
+Período: 16–27 de diciembre de 2026. Meta: app lista para marzo.
+Versión base recomendada para continuar: **`index.html` / `index-P.1.html`** (`v1.1.2`, P10 Lote 2: respaldo seguro con imágenes, `.bak` y modo solo lectura). Anterior estable: **`index-P.html`** (`v1.1.1`, P10 Lote 1).
 
 ---
 
@@ -426,3 +426,13 @@ Orden sugerido: P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8. Cada punto 
 - **#7 (rechazo de palma en `dibujo()`):** `ptrs` guarda `t: e.pointerType`; `hasPen()` ignora eventos `touch` mientras haya `pen` activo, y un `pen` limpia cualquier `touch` previo que haya iniciado `pz` por error. Zoom/deshacer con dos dedos siguen funcionando sin lápiz activo.
 - **#9 (`undoC`):** pila `undo` guardada por `f.id` fuera de `dibujo()` para conservarla al cambiar tamaño/minimizar hoja; se limpia en `sheets()` al cambiar de proyecto (`shP !== cur`).
 - **Notas del parche:** `APP_VER` subido a `'1.1.1'`. Sin `mask` ni `box-shadow` nuevos. — Kai
+
+### index-P.1.html (`v1.1.2`) — P10 Lote 2: respaldo seguro con imágenes, copias `.bak` y modo solo lectura (27-12-2026)
+- Base: `index.html` / `index-P.html` (`v1.1.1`, revisión de Giselle en `Informacion dada por Giselle (Claude)/revision-OB.7-problemas.md`, puntos #1, #2, #3, #4 y filtro `null` de gravedad baja). Copia local `index-P.1.html` (excluida por `.gitignore`) y publicada en `index.html` (`main`).
+- **#1 (restauración segura en APK, `bk()` → `fc.onchange`):** antes de reemplazar `db` cuando `FS && FSOK`, escribe la copia previa completa (con imágenes) en `Notas/respaldos/notas-antes-restaurar-<fecha>-<timestamp>.json`; si falla la escritura, aborta la restauración sin tocar datos ni archivos. Mantiene `K+'_prev'` en modo web y fuerza `fsAll=true` al aplicar.
+- **#2 (respaldo `.json` con imágenes, `collectImgs()` / `exportarRespaldo()`):** al descargar respaldo en APK embebe las imágenes referenciadas de `Notas/imagenes/` en `imagenes` (límite 200 imágenes / <8 MB c/u / <45 MB acumulado, con aviso si alguna falta o se omite). Al restaurar valida y reescribe cada `.jpg` válido (límite 60 MB de archivo, comprueba si ya existe en disco si no viene embebida y avisa si faltan). En web no almacena `imagenes`.
+- **#3 (copias `.bak` en `fsFlush()` y recuperación en `fsLoad()`):** antes de sobrescribir un proyecto o `meta.json`, guarda la última versión válida conocida (`l.json`/`lastMeta`) en `.bak`, y borra el `.bak` al renombrar o eliminar proyectos. En `fsLoad()` recupera `meta.json` y proyectos `*.json` desde `.bak` (incluyendo huérfanos `*.json.bak`), avisa y activa `fsNeedFix` para sanar el archivo principal en el siguiente `fsFlush()` sin pisar el `.bak` sano.
+- **#4 (modo de emergencia solo lectura, `fsErr`):** si `fsLoad()` falla en APK, activa `fsErr=true`, bloquea `save()` (con aviso limitado cada 10 s), `importarProyecto()` y restauración de respaldos para evitar escrituras invisibles en `localStorage`, manteniendo visible el contenido cacheado y la exportación de respaldo.
+- **Gravedad baja (`norm()`):** elimina `d.imagenes` antes de devolver `db` y filtra entradas `null`/no-objeto en `d.projects`, `p.folders` y `p.groups`.
+- **Notas del parche:** `APP_VER` subido a `'1.1.2'`. Sin `mask` ni `box-shadow` nuevos.
+- **Verificación:** `node --check` exitoso en ambos `<script>`, igualdad byte a byte `index.html` = `index-P.1.html` y pruebas unitarias Node (`verify_p1.js`) con mocks de `FS`/`localStorage` para #1–#4 y `norm()`. — Kai
