@@ -302,6 +302,7 @@ $('#q').oninput=menu;$('#mb').onclick=()=>{$('#menu').classList.toggle('tp',$('#
 const hoy=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const KNTS_VER=1;
 const u8ToB64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
+const b64ToU8=b=>{const bin=atob(String(b||'').replace(/\s+/g,'')),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u};
 function encFolders(F){return(Array.isArray(F)?F:[]).map(f=>{if(!f||f.kind!='draw'||!Array.isArray(f.strokes))return f;const st=f.strokes.map(s=>{if(!s||!Array.isArray(s.p)||!s.p.length)return s;let x=Math.round(s.p[0][0]*10),y=Math.round(s.p[0][1]*10);const d=[x,y];for(let i=1;i<s.p.length;i++){const nx=Math.round(s.p[i][0]*10),ny=Math.round(s.p[i][1]*10);d.push(nx-x,ny-y);x=nx;y=ny}const ns=Object.assign({},s,{d});delete ns.p;return ns});return Object.assign({},f,{strokes:st})})}
 function decFolders(F){if(!Array.isArray(F))return;F.forEach(f=>{if(!f||f.kind!='draw'||!Array.isArray(f.strokes))return;f.strokes.forEach(s=>{if(s&&Array.isArray(s.d)&&s.d.length>=2&&s.d.length%2===0&&s.d.every(isFinite)){let x=s.d[0],y=s.d[1];const p=[[x/10,y/10]];for(let i=2;i<s.d.length;i+=2){x+=s.d[i];y+=s.d[i+1];p.push([x/10,y/10])}s.p=p;delete s.d}})})}
 const encProject=p=>Object.assign({},p,{folders:encFolders(p.folders)});
@@ -396,14 +397,10 @@ m.querySelector('[data-a="k"]').onclick=()=>{m.remove();exportarProyecto(p,true)
 m.querySelector('.ok').onclick=()=>{m.remove();enviarUrl(r.url,p.name)};return}
 await enviarUrl(r.url,p.name)}
 let linkBusy=false;
-async function abrirLink(){
-const loc=typeof location!=='undefined'?location:null;
-const h=loc&&loc.hash?String(loc.hash):'';
-if(!h.startsWith('#p=')||linkBusy)return;
+async function importarLinkRaw(raw){
+if(linkBusy)return;
 linkBusy=true;
 try{
-const raw=h.slice(3).trim();
-try{if(typeof history!=='undefined'&&history.replaceState)history.replaceState(null,'',(loc.pathname||'')+(loc.search||''));else loc.hash=''}catch(_){}
 if(!raw){aviso('El link está vacío o incompleto');return}
 if(fsErr){aviso('Modo solo lectura: no se puede importar sin acceso a los archivos');return}
 const u8=b64uToU8(raw);
@@ -417,6 +414,40 @@ await importarProyecto(d)
 }catch(e){
 const em=msg(e);aviso(/demasiado grande|soporte|actualiza/i.test(em)?em:'El link está dañado o incompleto')
 }finally{linkBusy=false}}
+async function abrirLink(){
+const loc=typeof location!=='undefined'?location:null;
+const h=loc&&loc.hash?String(loc.hash):'';
+if(!h.startsWith('#p=')||linkBusy)return;
+const raw=h.slice(3).trim();
+try{if(typeof history!=='undefined'&&history.replaceState)history.replaceState(null,'',(loc.pathname||'')+(loc.search||''));else loc.hash=''}catch(_){}
+await importarLinkRaw(raw)}
+let openUriBusy=false,lastOpenUri='',lastOpenT=0,pendUri='';
+async function abrirArchivoUri(url){
+if(!url||typeof url!=='string')return;
+if(url===lastOpenUri&&Date.now()-lastOpenT<1500)return;
+lastOpenUri=url;lastOpenT=Date.now();
+if(/^https?:\/\//i.test(url)&&url.includes('#p=')){await importarLinkRaw(url.slice(url.indexOf('#p=')+3).trim());return}
+if(!/^(content|file):\/\//i.test(url))return;
+if(openUriBusy)return;
+openUriBusy=true;
+try{
+if(fsErr){aviso('Modo solo lectura: no se puede abrir sin acceso a los archivos');return}
+if(!(FS&&FSOK)){aviso('No se pudo acceder al archivo');return}
+if(typeof FS.stat==='function'){try{const st=await FS.stat({path:url});if(st&&typeof st.size==='number'&&st.size>65*1024*1024){aviso('El archivo es demasiado grande (máx. 65 MB)');return}}catch(_){}}
+const r=await FS.readFile({path:url});
+const u8=b64ToU8(r&&r.data);
+if(!u8.byteLength){aviso('El archivo está vacío o no se pudo leer');return}
+if(u8.byteLength>65*1024*1024){aviso('El archivo es demasiado grande (máx. 65 MB)');return}
+const pf={size:u8.byteLength,arrayBuffer:async()=>u8.buffer.slice(u8.byteOffset,u8.byteOffset+u8.byteLength)};
+const d=await desempacar(pf,65*1024*1024);
+const okP=(d&&d.formato==='knts'&&d.version===KNTS_VER&&d.tipo==='proyecto')||(d&&d.tipo==='proyecto'&&d.v===1);
+if(okP&&d.proyecto&&typeof d.proyecto==='object'&&Array.isArray(d.proyecto.folders)){await importarProyecto(d);return}
+const okB=d&&(d.tipo==='respaldo'||(!d.tipo&&Array.isArray(d.projects)&&Array.isArray(d.tags)));
+if(okB&&Array.isArray(d.projects)&&Array.isArray(d.tags)){restaurarRespaldo(d);return}
+aviso('Este archivo no es un proyecto ni respaldo de Notas App')
+}catch(e){
+const em=msg(e);aviso(/actualiza|demasiado grande|soporte/i.test(em)?em:'Este archivo no es un proyecto ni respaldo válido de Notas App')
+}finally{openUriBusy=false}}
 function temaSheet(){const prev=db.theme?Object.assign({},db.theme):null,curT=Object.assign({},TH0,prev||{}),labs=[['pn','Fondo principal'],['bd','Bordes y barras'],['fd','Carpetas'],['mn','Menú de opciones'],['ac','Acento'],['tx','Texto e iconos']];
 bsheet('<div class="th">Presets</div><div class="thp">'+THP.map((p,i)=>'<button type="button" data-pr="'+i+'">'+p[0]+'</button>').join('')+'</div><div class="thg">'+labs.map(([k,l])=>'<label class="thr"><span>'+l+'</span><code>'+curT[k]+'</code><input type="color" data-k="'+k+'" value="'+curT[k]+'"></label>').join('')+'</div><button type="button" class="bkb" id="thR">Restablecer colores originales</button>',
 ()=>{const isDef=Object.keys(TH0).every(k=>curT[k]===TH0[k]);if(isDef)delete db.theme;else db.theme=Object.assign({},curT);fsAll=true;save();applyTheme(db.theme)},'Guardar',null,w=>{
@@ -424,19 +455,16 @@ const sync=()=>{w.querySelectorAll('input[data-k]').forEach(i=>{i.value=curT[i.d
 w.querySelectorAll('input[data-k]').forEach(i=>i.oninput=()=>{curT[i.dataset.k]=_h6(i.value)||TH0[i.dataset.k];i.previousElementSibling.textContent=curT[i.dataset.k];applyTheme(curT)});
 w.querySelectorAll('[data-pr]').forEach(b=>b.onclick=()=>{Object.assign(curT,THP[+b.dataset.pr][1]);sync()});
 w.querySelector('#thR').onclick=()=>{Object.assign(curT,TH0);sync()}},()=>applyTheme(prev))}
-const APP_VER='1.2.1';
-const PATCH=['Nuevo botón «Compartir por link» en proyectos: genera un enlace de GitHub Pages (sin imágenes) que se importa al abrirlo sin tocar tus otros proyectos.','Separados los botones «Guardar proyecto (.knts)» (copia local en respaldos/) y «Compartir archivo (.knts)» (menú nativo de compartir).','Aviso automático si el proyecto tiene imágenes o el link supera los 4 000 caracteres, con acceso directo a compartir como .knts.'];
+const APP_VER='1.2.2';
+const PATCH=['Abrir archivos .knts con un toque en Android (desde WhatsApp, Archivos o correo) directo en Notas App, validando siempre su contenido.','Soporte tanto para proyectos individuales como para respaldos completos .knts al abrir desde fuera de la app (requiere recompilar el APK con el nuevo manifest).'];
 function showPatch(){const m=document.createElement('div');m.className='md';m.innerHTML='<div class="bx"><div class="pn-h"><b>Novedades</b><span class="pn-v">v'+esc(APP_VER)+'</span></div><ul class="pn-l">'+PATCH.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><div class="rw"><button class="ok">Entendido</button></div></div>';const close=()=>{try{localStorage.setItem(K+'_ver',APP_VER)}catch(_){}m.remove()};m.querySelector('.ok').onclick=close;m.onclick=e=>{if(e.target===m)close()};document.body.append(m)}
 function checkPatch(){try{if(localStorage.getItem(K+'_ver')!==APP_VER)showPatch()}catch(_){}}
 let bkBusy=false;
 const setBusy=(b,on)=>{if(!b)return;b.classList.toggle('busy',!!on);b.disabled=!!on;const sp=b.querySelector('.sp');if(on&&!sp){const i=document.createElement('i');i.className='sp';b.append(i)}else if(!on&&sp)sp.remove()};
-function bk(P){const w=document.createElement('div');w.className='bkw';w.innerHTML='<div class="th">Personalizar</div><button class="bkb" data-a="th">Colores de la app</button><div class="th">Respaldo</div><button class="bkb" data-a="j">Descargar respaldo (.knts)</button><button class="bkb" data-a="c">Cargar respaldo</button><button class="bkb" data-a="i">Importar proyecto</button><button class="bkb" data-a="m">Exportar todo a Markdown</button><button class="bkb" data-a="n">Novedades (v'+esc(APP_VER)+')</button><input type="file" data-f="c" hidden><input type="file" data-f="i" hidden>';
-const fc=w.querySelector('input[data-f="c"]'),fi=w.querySelector('input[data-f="i"]'),bj=w.querySelector('[data-a="j"]'),bc=w.querySelector('[data-a="c"]');
-w.onclick=async e=>{const b=e.target.closest('[data-a]'),a=b&&b.dataset.a;if(!a)return;if(a=='th')temaSheet();else if(a=='j'){if(bkBusy)return;bkBusy=true;setBusy(bj,true);try{await new Promise(r=>setTimeout(r,30));await exportarRespaldo()}finally{setBusy(bj,false);bkBusy=false}}else if(a=='m')guardar('notas-'+hoy()+'.md',aMd());else if(a=='n'){P.classList.remove('o');$('#menu').classList.remove('tp');showPatch()}else if(a=='c'){if(!bkBusy)fc.click()}else if(a=='i')fi.click()};
-fc.onchange=async()=>{if(fsErr){fc.value='';aviso('Modo solo lectura: no se puede restaurar sin acceso a los archivos');return}const f=fc.files[0];fc.value='';if(!f)return;if(f.size>65*1024*1024){aviso('El archivo es demasiado grande (máx. 65 MB)');return}let d;try{d=await desempacar(f,65*1024*1024)}catch(e){aviso(msg(e)||'El archivo no es un respaldo válido');return}if(d&&d.tipo==='proyecto'){aviso('Ese archivo es un proyecto individual; usa "Importar proyecto"');return}if(!d||!Array.isArray(d.projects)||!Array.isArray(d.tags)){aviso('El archivo no es un respaldo válido');return}
+function restaurarRespaldo(d,btn){
 const imIn=d.imagenes&&typeof d.imagenes==='object'?d.imagenes:null;
 ask('Se reemplazarán tus datos actuales por el respaldo ('+d.projects.length+' proyectos). Se guarda una copia de lo actual por si acaso.',async()=>{
-if(bkBusy)return;bkBusy=true;setBusy(bc,true);
+if(bkBusy)return;bkBusy=true;setBusy(btn,true);
 try{await new Promise(r=>setTimeout(r,30));
 let preNote='';
 if(FS&&FSOK){try{const{imgs:pi,miss:pm,skip:ps}=await collectImgs(db);const prevObj=Object.assign({},db,Object.keys(pi).length?{imagenes:pi}:{});await fsMk(ROOT+'/respaldos');await FS.writeFile({path:ROOT+'/respaldos/notas-antes-restaurar-'+hoy()+'-'+Date.now()+'.json',data:JSON.stringify(prevObj),directory:DIR,encoding:'utf8'});
@@ -446,7 +474,12 @@ try{localStorage.setItem(K+'_prev',JSON.stringify(db))}catch(e){}
 const nd=norm(d);let miss=0;const hasImg=nd.projects.some(p=>(p.folders||[]).some(fo=>fo&&fo.kind==='img'));
 if(FS&&FSOK&&imIn){await fsMk(ROOT+'/'+IMG);const done=new Set();for(const p of nd.projects){for(const fo of p.folders){if(fo.kind==='img'&&fo.img&&!done.has(fo.img)){done.add(fo.img);const b=imIn[fo.img];if(typeof b==='string'&&b.length>0&&b.length<8e6&&/^[A-Za-z0-9+/=\s]+$/.test(b)){try{await FS.writeFile({path:ROOT+'/'+IMG+'/'+fo.img,data:b,directory:DIR});imc.delete(fo.img)}catch(e){miss++}}else{try{await FS.readFile({path:ROOT+'/'+IMG+'/'+fo.img,directory:DIR})}catch(e){miss++}}}}}}
 imgKeep=true;db=nd;fsAll=true;applyTheme(db.theme);lp=Date.now();save();ftag=null;menu();
-aviso((FS&&FSOK?'Respaldo restaurado (copia previa en '+ROOT+'/respaldos/)':(hasImg?'Respaldo restaurado ('+webImgNote()+')':'Respaldo restaurado'))+preNote+(miss?'; faltan '+miss+' imagen(es)':''))}finally{setBusy(bc,false);bkBusy=false}})};
+aviso((FS&&FSOK?'Respaldo restaurado (copia previa en '+ROOT+'/respaldos/)':(hasImg?'Respaldo restaurado ('+webImgNote()+')':'Respaldo restaurado'))+preNote+(miss?'; faltan '+miss+' imagen(es)':''))}finally{setBusy(btn,false);bkBusy=false}})}
+function bk(P){const w=document.createElement('div');w.className='bkw';w.innerHTML='<div class="th">Personalizar</div><button class="bkb" data-a="th">Colores de la app</button><div class="th">Respaldo</div><button class="bkb" data-a="j">Descargar respaldo (.knts)</button><button class="bkb" data-a="c">Cargar respaldo</button><button class="bkb" data-a="i">Importar proyecto</button><button class="bkb" data-a="m">Exportar todo a Markdown</button><button class="bkb" data-a="n">Novedades (v'+esc(APP_VER)+')</button><input type="file" data-f="c" hidden><input type="file" data-f="i" hidden>';
+const fc=w.querySelector('input[data-f="c"]'),fi=w.querySelector('input[data-f="i"]'),bj=w.querySelector('[data-a="j"]'),bc=w.querySelector('[data-a="c"]');
+w.onclick=async e=>{const b=e.target.closest('[data-a]'),a=b&&b.dataset.a;if(!a)return;if(a=='th')temaSheet();else if(a=='j'){if(bkBusy)return;bkBusy=true;setBusy(bj,true);try{await new Promise(r=>setTimeout(r,30));await exportarRespaldo()}finally{setBusy(bj,false);bkBusy=false}}else if(a=='m')guardar('notas-'+hoy()+'.md',aMd());else if(a=='n'){P.classList.remove('o');$('#menu').classList.remove('tp');showPatch()}else if(a=='c'){if(!bkBusy)fc.click()}else if(a=='i')fi.click()};
+fc.onchange=async()=>{if(fsErr){fc.value='';aviso('Modo solo lectura: no se puede restaurar sin acceso a los archivos');return}const f=fc.files[0];fc.value='';if(!f)return;if(f.size>65*1024*1024){aviso('El archivo es demasiado grande (máx. 65 MB)');return}let d;try{d=await desempacar(f,65*1024*1024)}catch(e){aviso(msg(e)||'El archivo no es un respaldo válido');return}if(d&&d.tipo==='proyecto'){aviso('Ese archivo es un proyecto individual; usa "Importar proyecto"');return}if(!d||!Array.isArray(d.projects)||!Array.isArray(d.tags)){aviso('El archivo no es un respaldo válido');return}
+restaurarRespaldo(d,bc)};
 fi.onchange=async()=>{const f=fi.files[0];fi.value='';if(!f)return;if(f.size>25*1024*1024){aviso('El archivo es demasiado grande (máx. 25 MB)');return}let d;try{d=await desempacar(f,25*1024*1024)}catch(e){aviso(msg(e)||'El archivo no es un proyecto válido');return}importarProyecto(d)};P.append(w)}
 
 function elegir(cb){const m=document.createElement('div');m.className='md';m.innerHTML='<div class="bx"><div>¿Qué tipo de carpeta?</div><div class="rw"><button data-k="text">Texto</button><button data-k="draw">Lienzo</button><button data-k="title">Título</button>'+(FS&&FSOK?'<button data-k="img">Imagen</button>':'')+'</div><div class="rw"><button class="no">Cancelar</button></div></div>';document.body.append(m);
@@ -948,9 +981,10 @@ const sl=document.querySelector('.sl:not([hidden])');if(sl){if(sl._close)sl._clo
 const fl=$('#fl');if(fl&&fl.classList.contains('o')){flo(false);return}
 if(cur&&cur.type=='mini'){flushAllTxt();if(cur.folders[0])cur.folders[0].sheet='closed';save();menu();return}
 if(cur){const sh=$('#shs').lastElementChild;if(sh){const xb=sh.querySelector('.hd button[data-s="closed"]');if(xb){xb.click();return}}flushAllTxt();$('#back').click();return}A.exitApp()});
-A.addListener('appStateChange',s=>{if(!s.isActive){flushAllTxt();if(FSOK)fsFlush()}})}
+A.addListener('appStateChange',s=>{if(!s.isActive){flushAllTxt();if(FSOK)fsFlush()}});
+A.addListener('appUrlOpen',ev=>{const u=ev&&ev.url;if(!u)return;if(FSOK)abrirArchivoUri(u);else pendUri=u})}
 penScroll($('#list'));penScroll($('#tgp'));
 window.addEventListener('hashchange',()=>{if((FS&&FSOK)||webReady)abrirLink()});
-if(FS){db={tags:[],projects:[]};fsLoad().then(d=>{db=d;FSOK=true;try{if(!localStorage.getItem(K+'_m')){localStorage.setItem(K+'_m','1');if(!d.projects.length){const o=load();if(o.projects.length){db=o;aviso('Se importaron '+o.projects.length+' proyecto(s) del almacenamiento anterior');fsSchedule()}}}}catch(e){}if(fsNeedFix){fsNeedFix=false;fsAll=true;fsSchedule()}applyTheme(db.theme);menu();const hl=typeof location!=='undefined'&&String(location.hash||'').startsWith('#p=');if(!hl)checkPatch();abrirLink()}).catch(e=>{fsErr=true;db=load();applyTheme(db.theme);menu();checkPatch();aviso('Sin acceso a archivos ('+msg(e)+'): modo solo lectura para no perder cambios. Reabre la app o descarga un respaldo.')})}
+if(FS){db={tags:[],projects:[]};fsLoad().then(async d=>{db=d;FSOK=true;try{if(!localStorage.getItem(K+'_m')){localStorage.setItem(K+'_m','1');if(!d.projects.length){const o=load();if(o.projects.length){db=o;aviso('Se importaron '+o.projects.length+' proyecto(s) del almacenamiento anterior');fsSchedule()}}}}catch(e){}if(fsNeedFix){fsNeedFix=false;fsAll=true;fsSchedule()}applyTheme(db.theme);menu();let lu=pendUri;pendUri='';if(!lu&&NAT&&Capacitor.Plugins&&Capacitor.Plugins.App&&typeof Capacitor.Plugins.App.getLaunchUrl==='function'){try{const r=await Capacitor.Plugins.App.getLaunchUrl();if(r&&r.url)lu=r.url}catch(_){}}const hl=!!lu||(typeof location!=='undefined'&&String(location.hash||'').startsWith('#p='));if(!hl)checkPatch();if(lu)abrirArchivoUri(lu);else abrirLink()}).catch(e=>{fsErr=true;db=load();applyTheme(db.theme);menu();checkPatch();aviso('Sin acceso a archivos ('+msg(e)+'): modo solo lectura para no perder cambios. Reabre la app o descarga un respaldo.')})}
 else{db={tags:[],projects:[]};webLoad().then(d=>{db=d;webReady=true;applyTheme(db.theme);menu();const hl=typeof location!=='undefined'&&String(location.hash||'').startsWith('#p=');if(!hl)checkPatch();abrirLink()})}
 </script><script>(()=>{const S=document.getElementById('shs'),B=document.body,c=()=>B.classList.toggle('cov',!!S.querySelector(innerWidth>=700?'.sh.full:not(.txt)':'.sh.full'));new MutationObserver(c).observe(S,{childList:true,subtree:false,attributes:false});addEventListener('resize',c);c()})()</script></body></html>

@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-Q.1.html` (**`v1.2.1`** — 27-12-2026)
+- **Versión actual:** `index.html` / `index-Q.2.html` (**`v1.2.2`** — 27-12-2026)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
@@ -59,12 +59,14 @@
 - **`index-P.5.1` (`v1.1.8` — fix *tiles* GPU en `#fpcp`):** `#fpcp` aislado con `box-shadow:none;border:1px solid var(--bd);will-change:transform;contain:layout paint`; durante el arrastre en `.sv`/`.hu`/`.hex`, `fpSet()` solo actualiza `--fc` del contorno de selección en `#selL` (`fpPreview`, fuera de `#wd`), y `fpCommit()` aplica `applyCol()` a nodos y cables en `#wd` una sola vez al soltar/confirmar/cerrar. **Confirmado en tablet (`Trace-20261227T165445.json.gz`, 20,58 s: `Paint`/`Layout`/`RasterTask` >16,7 ms = 0, `ev:pointermove` p90 1,78 ms).** — Kai
 - **`index-Q` (`v1.2.0` — P11 Parte A: formato `.knts` y compartir nativo):** cabecera `{formato:'knts', version:1, tipo:'proyecto'|'respaldo'}` con `CompressionStream('gzip')` + deltas sin pérdida (0,1 px) en trazos (`encFolders`/`decFolders`); `desempacar()` detecta gzip (`1f 8b`) con tope de tamaño en streaming, sigue leyendo `.json` antiguos y avisa «Actualiza la app» si `version > 1`; `guardar()` comparte `.knts` vía `@capacitor/share` (`CACHE` + `FS.getUri`, fallback a `respaldos/`) en APK y `navigator.share` / descarga en web; selectores sin `accept` restrictivo y avisos claros para imágenes en web. Archivos internos (`Notas/proyectos/*.json`, `.bak`, copia previa a restaurar) sin cambios. — Kai
 - **`index-Q.1` (`v1.2.1` — P11 Parte B: compartir proyecto por link y botones separados):** separados en `sheet(p)` **«Guardar proyecto (.knts)»** (`exportarProyecto(p, false)` → copia local en `Notas/respaldos/`) y **«Compartir archivo (.knts)»** (`exportarProyecto(p, true)` → `CACHE` + `@capacitor/share`); añadido **«Compartir por link»** (`crearLink`/`compartirLink` con `URL_PUBLICA + '#p='` en `deflate-raw` + `base64url`, excluye nodos `img` y sus conexiones sin mutar `p`, avisa si había imágenes o si supera `4 000` chars con acceso directo a `.knts`, envía vía `SH.share` / `navigator.share` o portapapeles/modal); `abrirLink()` al iniciar (tras `menu()`, saltando `checkPatch()` si llega `#p=`) y en `hashchange` limpia el hash con `history.replaceState`, descomprime con tope `LINK_MAX` (10 MB), valida `version <= 1` y pasa a `importarProyecto()`. — Kai
+- **`index-Q.2` (`v1.2.2` — P11 A.4: abrir `.knts` con un toque en APK):** añadido `b64ToU8`, `importarLinkRaw` y `abrirArchivoUri(url)` (deduplica URI en 1,5 s, pre-chequeo de tamaño con `FS.stat` >65 MB, lee `content://` / `file://` binario sin `directory` ni `encoding`, valida contenido vía `desempacar()`, despacha a `importarProyecto()` o `restaurarRespaldo()` extraído de `fc.onchange` y soporta `https://...#p=...`); conectado `App.addListener('appUrlOpen')` y `App.getLaunchUrl()` al arrancar (saltando `checkPatch()` si hay URI entrante); `C:\notas-app\scripts\patch-android.js` parchea de forma idempotente los 3 `<intent-filter>` (`ACTION_VIEW` para `.knts` con/sin MIME y `content://` `application/octet-stream`). — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **A.4 / B.4 (opcionales, etapa posterior):** abrir `.knts` con un toque en APK (`intent-filter` `ACTION_VIEW` + `appUrlOpen`/`getLaunchUrl`) y botón «Abrir en app» desde la web en Android (`intent://` con fallback).
-- Confirmar en APK/web los 3 botones de `sheet(p)` (`Guardar proyecto (.knts)`, `Compartir archivo (.knts)`, `Compartir por link`) y la apertura de `#p=...`.
+- **Links cortos (`?s=<código>`) con Cloudflare Workers + KV:** subir proyectos comprimidos con dibujos (imágenes siguen siendo exclusivas de `.knts`/APK) y devolver enlace corto; esperando cuenta de Cloudflare del usuario.
+- **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
+- Confirmar en APK compilado con el nuevo `AndroidManifest.xml` la apertura de `.knts` con un toque desde WhatsApp / Archivos.
 
 — Kai
