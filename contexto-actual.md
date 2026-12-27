@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-P.4.html` (**`v1.1.6`** — 27-12-2026)
+- **Versión actual:** `index.html` / `index-P.5.html` (**`v1.1.7`** — 27-12-2026)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
@@ -26,7 +26,7 @@
 ## 2. Arquitectura e invariantes obligatorias (NO romper)
 
 - **Archivo único (`index.html`):** corre en navegador (PC/Android/iPhone Safari vía GitHub Pages) y empaquetado con Capacitor en Android (`Kotas.apk`).
-- **Modelo de datos:** `db = { projects[], tags[], theme?, penC?, tagC? }`.
+- **Modelo de datos:** `db = { projects[], tags[], theme?, penC?, tagC?, folC? }`.
   - Proyectos normales (`folders[]`, `groups[]`, `links[]`, `tagId`) y mini-notas (`type: 'mini'`, 1 carpeta `text` o `draw`).
   - Nodos (`folders[]`): `text` (`f.html` saneado + `f.text`), `draw` (`strokes[]`, `pen`, `view`), `img` (`img`, `th`, `w`, `h`), `title` (`name`, `w`, `h`, entradas arriba / salidas abajo).
 - **Almacenamiento:**
@@ -55,14 +55,12 @@
 - **`index-P.2.1` (`v1.1.4` — correcciones a P.2 de Giselle):** `fsBad` en `fsFlush()` protege el `.bak` sano si `writeFile` trunca y falla en reintentos (proyecto y `meta.json`); marca monotónica (`ts` en IndexedDB + `notas_v1_ts` en `localStorage`) para que `webLoad()` cargue siempre la copia más reciente y sincronice a IndexedDB; `webReady` bloquea `save()` hasta terminar `webLoad()`. — Kai
 - **`index-P.3` (`v1.1.5` — P10 Lote 4):** `sizeTitle()` recalculado tras `document.fonts.ready`; `#bnf` busca hueco libre con `gFree(..., true)` y centra la vista si queda fuera; `#ci.oninput` actualiza incrementalmente solo nodos/cables/hojas afectados (`applyCol`) y guarda en `onchange`; `cleanHtml()` avisa antes de recortar a 500 000 caracteres; copia previa a restaurar avisa si hubo imágenes `miss`/`skip` y rota conservando solo las últimas 5 copias automáticas. — Kai
 - **`index-P.4` (`v1.1.6` — P10 Lote 5):** consolidados los 15 bloques `<style>` en un único `<style>` respetando exactamente el orden de cascada y eliminados los sprites base64 antiguos/sobrescritos sin uso (`511 332 B → 383 147 B`, ahorro **125,2 KB**; `data:image/png` de 64 → **8 vivos**: `--lu`, `--mbn`, `--b0`, `--b1`, `--cb`, `.ic`, `.gb.gk`, `.gb.ge`; conservados los 3 SVGs CSS `.gr`, `.sbox .ir`, `--tgs` y ambas fuentes Lexend TTF). — Kai
+- **`index-P.5` (`v1.1.7` — selector propio de carpetas + centrado de menú del mapa):** movidos `h2v`/`v2h` a helpers compartidos; añadida paleta persistente `db.folC` (8 colores recientes en `norm()`/`meta.json`); `#bk` abre selector propio `#fpcp` (clases `.pcp`, sin `mask` ni `box-shadow` nuevos) con paleta de 8 colores + cuadro HSV/HEX en vivo mediante `applyCol()` (guarda una vez al confirmar/cerrar y se cierra con Android `backButton`); centrados los 3 círculos de `--sh` en `y=231.1` (`201.4`/`231.1`/`260.8`) y `#fl` en `top: 21%`. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **P10 completo (Lotes 1–5 cerrados en `v1.1.6`).** Pendiente solo repaso visual en tema oscuro y claro (menú, mapa, hojas y lienzo) tras la limpieza de estilos.
-- **Siguientes mejoras anotadas:**
-  1. **Selector propio de colores** (reutilizando `.pcp` con colores recientes + HSV + HEX en vivo) para carpetas (`#bk`) en APK, donde `<input type="color">` nativo no emite cambios en tiempo real.
-  2. **Centrado del menú de opciones del mapa en móvil:** alinear los 3 círculos del asa de `--sh` a `y=231` (centro real de `462.2`) y `#fl` a `top: 21%`.
+- **P10 y mejoras de interfaz completados en `v1.1.7`.** Pendiente solo prueba rápida del selector de colores `#fpcp` y menú centrado en la APK.
 
 — Kai
