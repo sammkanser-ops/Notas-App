@@ -9,13 +9,13 @@ Versión base recomendada para continuar: **`index.html` / `index-P.2.html`** (`
 
 ## 0. Para abrir un chat nuevo
 
-**Adjuntar:** `index-K.html`, `Logos.kra` (o `Logos.ora`) y este documento.
-**Reglas de trabajo** (preferencias de la persona):
-- No programa. Entregar **archivo completo**, con explicación técnica breve.
-- **No programar hasta que se indique.** Primero análisis y propuesta; esperar el aviso.
-- Respuestas breves, lenguaje técnico, sin relleno.
-- Antes de cambiar código, medir o confirmar la causa (se hizo así en todo este ciclo).
-- Cambios con parches puntuales sobre una copia nueva (`index-I.html`, etc.), verificando sintaxis (`node --check` sobre el `<script>` extraído).
+- **Punto de entrada recomendado:** abrir el chat desde esta carpeta (`Notas app`) y leer **`contexto-actual.md`** (resumen liviano con reglas, arquitectura y cambios desde `index-N` en adelante; este archivo queda como registro histórico completo desde P1).
+- **Flujo actual:** **Kai** edita directamente `index.html` en el workspace, guarda copia local versionada (`index-P.x.html`, ignorada por `.gitignore`), actualiza `APP_VER`/`PATCH`, verifica con `node --check` + pruebas en Node y publica en GitHub (`main` → GitHub Pages). **Giselle (Claude)** revisa y deja planes en `Informacion dada por Giselle (Claude)/`.
+- **Reglas de trabajo** (preferencias de la persona):
+  - **No programar hasta que se indique.** Primero análisis y propuesta; esperar el aviso.
+  - Respuestas breves, lenguaje técnico, sin relleno.
+  - Antes de cambiar código, medir o confirmar la causa.
+  - Respetar las invariantes de rendimiento (sin `mask` ni `box-shadow` grandes) y verificar sintaxis con `node --check` sobre ambos `<script>`.
 
 ---
 
