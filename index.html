@@ -325,7 +325,7 @@ if(opts&&opts.share&&isBin&&navigator.share&&navigator.canShare&&typeof File=='f
 try{const b=new Blob([data],{type:mime}),u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000)}catch(e){aviso('No se pudo guardar el archivo')}}
 function aviso(m){const d=document.createElement('div');d.textContent=m;d.style.cssText='position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--bd);color:var(--tx);padding:10px 16px;border-radius:8px;z-index:50;max-width:80vw;text-align:center';document.body.append(d);setTimeout(()=>d.remove(),2600)}
 function aMd(){let o='# Notas\n\n';db.projects.forEach(p=>{const t=tag(p.tagId),F=p.folders||[],nm=i=>{const f=F.find(x=>x.id==i);return f?f.name:'?'};o+='# '+p.name+(p.type=='mini'?' (Mini nota)':'')+'\n\n'+(t?'Etiqueta: '+t.name+'\n\n':'');F.forEach(f=>{o+=f.kind=='title'?'## '+f.name+'\n\n':'## '+f.name+'\n\n'+(f.kind=='draw'?'(lienzo de dibujo)':f.kind=='img'?'(imagen)':(f.text||'').trim())+'\n\n'});const G=p.groups||[];if(G.length){o+='### Grupos\n\n';G.forEach(g=>{const m=F.filter(f=>f.x+fw(f)/2>=g.x&&f.x+fw(f)/2<=g.x+g.w&&f.y+fh(f)/2>=g.y&&f.y+fh(f)/2<=g.y+g.h).map(f=>f.name);o+='- '+g.name+(m.length?': '+m.join(', '):' (vacío)')+'\n'});o+='\n'}const L=p.links||[];if(L.length){o+='### Conexiones\n\n';L.forEach(l=>{o+='- '+nm(l.from)+' → '+nm(l.to)+'\n'});o+='\n'}});return o}
-async function exportarProyecto(p){
+async function exportarProyecto(p,share=true){
 const t=tag(p.tagId),imgs={};let err=0,nImg=0;const hasImg=(p.folders||[]).some(f=>f&&f.kind=='img');
 if(FS&&FSOK){for(const f of(p.folders||[])){if(f&&f.kind=='img'&&/^[\w-]+\.jpg$/.test(f.img)&&!imgs[f.img]){
 if(++nImg>50){aviso('No se puede exportar: demasiadas imágenes (máx. 50)');return}
@@ -336,7 +336,7 @@ const pkg={formato:'knts',version:KNTS_VER,v:1,tipo:'proyecto',etiqueta:t?{name:
 if(new Blob([JSON.stringify(pkg)]).size>20*1024*1024){aviso('No se puede exportar: el archivo supera los 20 MB');return}
 const snm=String(p.name||'proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').trim().slice(0,40)||'proyecto';
 const bytes=await empacar(pkg);
-await guardar('proyecto-'+snm+'-'+hoy()+'.knts',bytes,{share:true,title:p.name});
+await guardar('proyecto-'+snm+'-'+hoy()+'.knts',bytes,{share:!!share,title:p.name});
 if(err)aviso('Exportado, pero '+err+' imagen(es) no se encontraron');
 else if(!(FS&&FSOK)&&hasImg)aviso('Exportado (.knts); en versión web no se incluyen las imágenes originales')}
 async function collectImgs(src){const imgs={};let miss=0,skip=0,tot=0,n=0;if(FS&&FSOK){for(const p of(src&&src.projects||[])){for(const f of(p&&p.folders||[])){if(f&&f.kind=='img'&&/^[\w-]+\.jpg$/.test(f.img)&&!imgs[f.img]){if(++n>200){skip++;continue}try{const r=await FS.readFile({path:ROOT+'/'+IMG+'/'+f.img,directory:DIR});if(typeof r.data==='string'&&r.data.length>0&&r.data.length<8e6&&tot+r.data.length<45e6){imgs[f.img]=r.data;tot+=r.data.length}else skip++}catch(e){miss++}}}}}return{imgs,miss,skip}}
@@ -359,6 +359,64 @@ if(n.tags.length){const tg=n.tags[0];let ex=db.tags.find(x=>x.name===tg.name&&x.
 if(FS&&FSOK){await fsMk(ROOT+'/'+IMG);const remap=new Map();
 for(const f of np.folders){if(f.kind==='img'){if(f.img){const b=imIn[f.img];if(typeof b==='string'&&b.length>0&&b.length<8e6&&/^[A-Za-z0-9+/=\s]+$/.test(b)){let nn=remap.get(f.img);if(!nn){nn=uid()+uid()+'.jpg';try{await FS.writeFile({path:ROOT+'/'+IMG+'/'+nn,data:b,directory:DIR});remap.set(f.img,nn)}catch(e){nn=''}}f.img=nn;if(!nn)miss++}else{f.img='';miss++}}else miss++}}}
 db.projects.push(np);fsAll=true;save();menu();aviso(miss?'Importado; faltan '+miss+' imágenes':(!(FS&&FSOK)&&hasImg?'Proyecto importado ('+webImgNote()+')':'Proyecto "'+np.name+'" importado'))})}
+const URL_PUBLICA='https://sammkanser-ops.github.io/Notas-App/';
+const LINK_WARN=4000,LINK_MAX=10*1024*1024;
+const u8ToB64u=u=>u8ToB64(u).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function b64uToU8(s){if(!s||!/^[A-Za-z0-9_-]+$/.test(s))throw new Error('El link está dañado o incompleto');const b=s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4),bin=atob(b),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u}
+async function crearLink(p){
+if(typeof CompressionStream!='function')throw new Error('Navegador sin soporte para generar links');
+const imgIds=new Set();(p.folders||[]).forEach(f=>{if(f&&f.kind==='img'&&f.id)imgIds.add(f.id)});
+const folders=(p.folders||[]).filter(f=>!(f&&f.kind==='img'));
+const links=(p.links||[]).filter(l=>l&&!imgIds.has(l.from)&&!imgIds.has(l.to));
+const pc=Object.assign({},p,{folders,links}),t=tag(p.tagId);
+const pkg={formato:'knts',version:KNTS_VER,v:1,tipo:'proyecto',etiqueta:t?{name:t.name,color:t.color}:null,proyecto:encProject(pc)};
+const raw=new TextEncoder().encode(JSON.stringify(pkg));
+const cs=new CompressionStream('deflate-raw'),w=cs.writable.getWriter(),wp=w.write(raw).then(()=>w.close());
+const comp=await readLim(cs.readable,15*1024*1024);await wp;
+const url=URL_PUBLICA+'#p='+u8ToB64u(comp);
+return{url,hadImg:imgIds.size>0,len:url.length}}
+async function copiarTexto(txt){
+if(typeof navigator!='undefined'&&navigator.clipboard&&typeof navigator.clipboard.writeText=='function'){try{await navigator.clipboard.writeText(txt);return true}catch(_){}}
+try{const ta=document.createElement('textarea');ta.value=txt;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;top:-9999px;left:-9999px;opacity:0';document.body.append(ta);ta.select();const ok=typeof document.execCommand=='function'&&document.execCommand('copy');ta.remove();return!!ok}catch(_){return false}}
+async function enviarUrl(url,title){
+if(NAT&&SH){try{await SH.share({title:title||'Proyecto',url,dialogTitle:'Compartir link'});return}catch(e){if(/cancel|abort|dismiss/i.test(msg(e)))return}}
+else if(typeof navigator!='undefined'&&typeof navigator.share=='function'){try{await navigator.share({title:title||'Proyecto',url});return}catch(e){if(e&&e.name==='AbortError')return}}
+if(await copiarTexto(url)){aviso('Link copiado al portapapeles');return}
+modal('<div>Copia este link para compartirlo:</div><input readonly value="'+esc(url)+'">',w=>{const i=w.querySelector('input');if(i)i.select();copiarTexto(url).then(ok=>{if(ok)aviso('Link copiado')})},'Copiar')}
+async function compartirLink(p){
+let r;try{r=await crearLink(p)}catch(e){aviso(msg(e)||'No se pudo generar el link');return}
+const warns=[];
+if(r.hadImg)warns.push('Las imágenes no se incluyen en el link; para incluirlas usa "Compartir archivo (.knts)".');
+if(r.len>LINK_WARN)warns.push('El link tiene '+r.len+' caracteres (más de '+LINK_WARN+') y algunas apps pueden recortarlo. Para proyectos con dibujos conviene usar "Compartir archivo (.knts)".');
+if(warns.length){const m=document.createElement('div');m.className='md';
+m.innerHTML='<div class="bx"><div>'+warns.map(esc).join('<br><br>')+'</div><div class="rw"><button class="no">Cancelar</button><button data-a="k">Usar .knts</button><button class="ok">Compartir link</button></div></div>';
+document.body.append(m);
+m.querySelector('.no').onclick=()=>m.remove();
+m.querySelector('[data-a="k"]').onclick=()=>{m.remove();exportarProyecto(p,true)};
+m.querySelector('.ok').onclick=()=>{m.remove();enviarUrl(r.url,p.name)};return}
+await enviarUrl(r.url,p.name)}
+let linkBusy=false;
+async function abrirLink(){
+const loc=typeof location!=='undefined'?location:null;
+const h=loc&&loc.hash?String(loc.hash):'';
+if(!h.startsWith('#p=')||linkBusy)return;
+linkBusy=true;
+try{
+const raw=h.slice(3).trim();
+try{if(typeof history!=='undefined'&&history.replaceState)history.replaceState(null,'',(loc.pathname||'')+(loc.search||''));else loc.hash=''}catch(_){}
+if(!raw){aviso('El link está vacío o incompleto');return}
+if(fsErr){aviso('Modo solo lectura: no se puede importar sin acceso a los archivos');return}
+const u8=b64uToU8(raw);
+if(typeof DecompressionStream!='function')throw new Error('Navegador sin soporte para abrir links');
+const ds=new DecompressionStream('deflate-raw'),w=ds.writable.getWriter(),wp=w.write(u8).then(()=>w.close()).catch(()=>{});
+const dec=await readLim(ds.readable,LINK_MAX);await wp;
+const d=JSON.parse(new TextDecoder().decode(dec));
+if(d&&d.formato==='knts'&&typeof d.version==='number'&&d.version>KNTS_VER){aviso('Actualiza la app para abrir este link');return}
+decObj(d);
+await importarProyecto(d)
+}catch(e){
+const em=msg(e);aviso(/demasiado grande|soporte|actualiza/i.test(em)?em:'El link está dañado o incompleto')
+}finally{linkBusy=false}}
 function temaSheet(){const prev=db.theme?Object.assign({},db.theme):null,curT=Object.assign({},TH0,prev||{}),labs=[['pn','Fondo principal'],['bd','Bordes y barras'],['fd','Carpetas'],['mn','Menú de opciones'],['ac','Acento'],['tx','Texto e iconos']];
 bsheet('<div class="th">Presets</div><div class="thp">'+THP.map((p,i)=>'<button type="button" data-pr="'+i+'">'+p[0]+'</button>').join('')+'</div><div class="thg">'+labs.map(([k,l])=>'<label class="thr"><span>'+l+'</span><code>'+curT[k]+'</code><input type="color" data-k="'+k+'" value="'+curT[k]+'"></label>').join('')+'</div><button type="button" class="bkb" id="thR">Restablecer colores originales</button>',
 ()=>{const isDef=Object.keys(TH0).every(k=>curT[k]===TH0[k]);if(isDef)delete db.theme;else db.theme=Object.assign({},curT);fsAll=true;save();applyTheme(db.theme)},'Guardar',null,w=>{
@@ -366,8 +424,8 @@ const sync=()=>{w.querySelectorAll('input[data-k]').forEach(i=>{i.value=curT[i.d
 w.querySelectorAll('input[data-k]').forEach(i=>i.oninput=()=>{curT[i.dataset.k]=_h6(i.value)||TH0[i.dataset.k];i.previousElementSibling.textContent=curT[i.dataset.k];applyTheme(curT)});
 w.querySelectorAll('[data-pr]').forEach(b=>b.onclick=()=>{Object.assign(curT,THP[+b.dataset.pr][1]);sync()});
 w.querySelector('#thR').onclick=()=>{Object.assign(curT,TH0);sync()}},()=>applyTheme(prev))}
-const APP_VER='1.2.0';
-const PATCH=['Nuevo formato .knts comprimido (gzip + trazos sin pérdida por diferencias): proyectos y respaldos pesan hasta 6× menos.','Exportar proyecto ahora abre el menú nativo de compartir (WhatsApp, Drive, etc.) cuando está disponible.','Compatibilidad total con respaldos y proyectos .json anteriores, y avisos claros para imágenes en la versión web.'];
+const APP_VER='1.2.1';
+const PATCH=['Nuevo botón «Compartir por link» en proyectos: genera un enlace de GitHub Pages (sin imágenes) que se importa al abrirlo sin tocar tus otros proyectos.','Separados los botones «Guardar proyecto (.knts)» (copia local en respaldos/) y «Compartir archivo (.knts)» (menú nativo de compartir).','Aviso automático si el proyecto tiene imágenes o el link supera los 4 000 caracteres, con acceso directo a compartir como .knts.'];
 function showPatch(){const m=document.createElement('div');m.className='md';m.innerHTML='<div class="bx"><div class="pn-h"><b>Novedades</b><span class="pn-v">v'+esc(APP_VER)+'</span></div><ul class="pn-l">'+PATCH.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><div class="rw"><button class="ok">Entendido</button></div></div>';const close=()=>{try{localStorage.setItem(K+'_ver',APP_VER)}catch(_){}m.remove()};m.querySelector('.ok').onclick=close;m.onclick=e=>{if(e.target===m)close()};document.body.append(m)}
 function checkPatch(){try{if(localStorage.getItem(K+'_ver')!==APP_VER)showPatch()}catch(_){}}
 let bkBusy=false;
@@ -575,7 +633,7 @@ if(setup)setup(w);void w.offsetWidth;setTimeout(()=>w.classList.add('o'),30)}
 const SW=c=>{const c0=_h6(c)||DEF_TAG[0],L=getRec('tagC',DEF_TAG),inP=L.includes(c0);return L.map(k=>'<button type="button" class="cw'+(k==c0?' on':'')+'" data-c="'+k+'" style="background:'+k+'"></button>').join('')+'<label class="cw cu'+(inP?'':' on')+'" aria-label="Color personalizado"><input type="color" value="'+c0+'"></label>'};
 const pick=(w,f)=>{const clr=()=>w.querySelectorAll('.cw').forEach(o=>o.classList.remove('on'));w.querySelectorAll('.cw[data-c]').forEach(b=>b.onclick=()=>{clr();b.classList.add('on');const ci=w.querySelector('.cw.cu input');if(ci)ci.value=b.dataset.c;f(b.dataset.c)});const ci=w.querySelector('.cw.cu input');if(ci)ci.oninput=()=>{const v=_h6(ci.value);if(!v)return;clr();ci.parentElement.classList.add('on');f(v)}};
 function sheet(p,mk){let col=getRec('tagC',DEF_TAG)[0],tv=p&&p.tagId?p.tagId:'',tg0=tag(tv);const nm=p?p.name:'',isM=!!(mk||(p&&p.type=='mini'));
-bsheet('<div class="rw"><i class="ic"></i><div class="fld"><input id="pn" placeholder="'+(isM?'Nombre de la mini nota':'Nombre del proyecto')+'" value="'+esc(nm)+'"></div></div><div class="rw"><i class="ic t" id="ict"></i><div class="fld f2"><span id="tlb"></span><button class="dd" id="ddb"></button></div></div><div class="dlist" id="dl" hidden></div><div class="rw" id="nt" hidden><div class="fld f3"><input id="tn" placeholder="Nueva etiqueta"></div><button class="cs" id="cs" aria-label="Elegir color"></button></div><div class="sws" id="sws" hidden style="margin:0 0 0 74px">'+SW(col)+'</div>'+(p?'<button class="bkb" id="expP" type="button">Exportar / compartir proyecto (.knts)</button>':''),
+bsheet('<div class="rw"><i class="ic"></i><div class="fld"><input id="pn" placeholder="'+(isM?'Nombre de la mini nota':'Nombre del proyecto')+'" value="'+esc(nm)+'"></div></div><div class="rw"><i class="ic t" id="ict"></i><div class="fld f2"><span id="tlb"></span><button class="dd" id="ddb"></button></div></div><div class="dlist" id="dl" hidden></div><div class="rw" id="nt" hidden><div class="fld f3"><input id="tn" placeholder="Nueva etiqueta"></div><button class="cs" id="cs" aria-label="Elegir color"></button></div><div class="sws" id="sws" hidden style="margin:0 0 0 74px">'+SW(col)+'</div>'+(p?'<div style="display:flex;flex-direction:column;gap:8px"><button class="bkb" id="expP" type="button">Guardar proyecto (.knts)</button><button class="bkb" id="shrP" type="button">Compartir archivo (.knts)</button><button class="bkb" id="shrL" type="button">Compartir por link</button></div>':''),
 w=>{let n=w.querySelector('#pn').value.trim();if(!n){if(mk)n='Mini nota '+(db.projects.filter(x=>x.type=='mini').length+1);else{aviso('Escribe un nombre para el proyecto');w.querySelector('#pn').focus();return false}}let tid=tv;if(tid=='+'){const tn=w.querySelector('#tn').value.trim();if(!tn){aviso('Escribe un nombre para la etiqueta');w.querySelector('#tn').focus();return false}const t={id:uid(),name:tn,color:col};db.tags.push(t);pushRec('tagC',DEF_TAG,col);tid=t.id}
 if(p){p.name=n;p.tagId=tid;if(p.type=='mini'&&p.folders[0])p.folders[0].name=n;save();menu()}else if(mk){const ac=(db.theme&&db.theme.ac)||TH0.ac,np={id:uid(),type:'mini',name:n,tagId:tid,folders:[{kind:mk,strokes:[],id:uid(),x:48,y:48,name:n,color:ac,text:'',ins:2,outs:2,sheet:'full'}],links:[],groups:[]};db.projects.push(np);fsAll=true;save();openP(np)}else{db.projects.push({id:uid(),name:n,tagId:tid,folders:[],links:[]});save();menu()}},p?'Guardar':'Crear',
 p?()=>ask('¿Eliminar el proyecto "'+p.name+'"?',()=>{db.projects=db.projects.filter(x=>x!==p);save();menu()}):null,
@@ -585,7 +643,9 @@ dl.innerHTML=[['','Sin etiqueta','#383838']].concat(db.tags.map(t=>[t.id,t.name,
 q('#ddb').onclick=()=>{dl.hidden=!dl.hidden;q('#ddb').classList.toggle('p',!dl.hidden)};
 dl.onclick=e=>{const d=e.target.closest('[data-v]');if(!d)return;tv=d.dataset.v;dl.hidden=true;q('#ddb').classList.remove('p');lab()};
 cs.onclick=()=>q('#sws').hidden=!q('#sws').hidden;cs.style.background=col;
-const ep=q('#expP');if(ep)tap(ep,async()=>{if(bkBusy)return;bkBusy=true;setBusy(ep,true);try{await new Promise(r=>setTimeout(r,30));await exportarProyecto(p)}finally{setBusy(ep,false);bkBusy=false}});pick(w,c=>{col=c;cs.style.background=c;lab()});lab()})}
+const ep=q('#expP'),sp=q('#shrP'),sl=q('#shrL');
+const wireB=(b,fn)=>{if(b)tap(b,async()=>{if(bkBusy)return;bkBusy=true;setBusy(b,true);try{await new Promise(r=>setTimeout(r,30));await fn()}finally{setBusy(b,false);bkBusy=false}})};
+wireB(ep,()=>exportarProyecto(p,false));wireB(sp,()=>exportarProyecto(p,true));wireB(sl,()=>compartirLink(p));pick(w,c=>{col=c;cs.style.background=c;lab()});lab()})}
 function tsheet(t){let col=t.color;bsheet('<input id="tn" placeholder="Nombre de la etiqueta" value="'+esc(t.name)+'"><div class="sws">'+SW(col)+'</div>',w=>{const n=w.querySelector('#tn').value.trim();if(!n){aviso('Escribe un nombre para la etiqueta');return false}t.name=n;t.color=col;pushRec('tagC',DEF_TAG,col);save();menu()},'Guardar',
 ()=>ask('¿Eliminar la etiqueta "'+t.name+'"? Sus proyectos quedarán sin etiqueta.',()=>{db.tags=db.tags.filter(x=>x!==t);db.projects.forEach(p=>{if(p.tagId==t.id)p.tagId=''});if(ftag==t.id)ftag=null;save();menu()}),w=>pick(w,c=>col=c))}
 tap($('#add'),()=>{const fw=$('#fabw');if(fw.classList.contains('o')){fw.classList.remove('o');sheet()}else fw.classList.add('o')});
@@ -890,6 +950,7 @@ if(cur&&cur.type=='mini'){flushAllTxt();if(cur.folders[0])cur.folders[0].sheet='
 if(cur){const sh=$('#shs').lastElementChild;if(sh){const xb=sh.querySelector('.hd button[data-s="closed"]');if(xb){xb.click();return}}flushAllTxt();$('#back').click();return}A.exitApp()});
 A.addListener('appStateChange',s=>{if(!s.isActive){flushAllTxt();if(FSOK)fsFlush()}})}
 penScroll($('#list'));penScroll($('#tgp'));
-if(FS){db={tags:[],projects:[]};fsLoad().then(d=>{db=d;FSOK=true;try{if(!localStorage.getItem(K+'_m')){localStorage.setItem(K+'_m','1');if(!d.projects.length){const o=load();if(o.projects.length){db=o;aviso('Se importaron '+o.projects.length+' proyecto(s) del almacenamiento anterior');fsSchedule()}}}}catch(e){}if(fsNeedFix){fsNeedFix=false;fsAll=true;fsSchedule()}applyTheme(db.theme);menu();checkPatch()}).catch(e=>{fsErr=true;db=load();applyTheme(db.theme);menu();checkPatch();aviso('Sin acceso a archivos ('+msg(e)+'): modo solo lectura para no perder cambios. Reabre la app o descarga un respaldo.')})}
-else{db={tags:[],projects:[]};webLoad().then(d=>{db=d;webReady=true;applyTheme(db.theme);menu();checkPatch()})}
+window.addEventListener('hashchange',()=>{if((FS&&FSOK)||webReady)abrirLink()});
+if(FS){db={tags:[],projects:[]};fsLoad().then(d=>{db=d;FSOK=true;try{if(!localStorage.getItem(K+'_m')){localStorage.setItem(K+'_m','1');if(!d.projects.length){const o=load();if(o.projects.length){db=o;aviso('Se importaron '+o.projects.length+' proyecto(s) del almacenamiento anterior');fsSchedule()}}}}catch(e){}if(fsNeedFix){fsNeedFix=false;fsAll=true;fsSchedule()}applyTheme(db.theme);menu();const hl=typeof location!=='undefined'&&String(location.hash||'').startsWith('#p=');if(!hl)checkPatch();abrirLink()}).catch(e=>{fsErr=true;db=load();applyTheme(db.theme);menu();checkPatch();aviso('Sin acceso a archivos ('+msg(e)+'): modo solo lectura para no perder cambios. Reabre la app o descarga un respaldo.')})}
+else{db={tags:[],projects:[]};webLoad().then(d=>{db=d;webReady=true;applyTheme(db.theme);menu();const hl=typeof location!=='undefined'&&String(location.hash||'').startsWith('#p=');if(!hl)checkPatch();abrirLink()})}
 </script><script>(()=>{const S=document.getElementById('shs'),B=document.body,c=()=>B.classList.toggle('cov',!!S.querySelector(innerWidth>=700?'.sh.full:not(.txt)':'.sh.full'));new MutationObserver(c).observe(S,{childList:true,subtree:false,attributes:false});addEventListener('resize',c);c()})()</script></body></html>
