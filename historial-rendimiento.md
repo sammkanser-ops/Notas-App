@@ -419,3 +419,10 @@ Orden sugerido: P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8. Cada punto 
 - **Repositorio limpio:** añadidos `.gitignore` (excluye `Apk/`, `Diseños/`, `Trace/`, carpetas `*archive*`, `*.kra`, `*.ora`, `*.apk`, `*.gz`, `Lexend/*.zip` e `index-*.html`) y `README.md`.
 - **Remoto:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`, listo para GitHub Pages). — Kai
 - **Notas del parche (`v1.1.0`, `<style id="p9">`, sin `mask` ni `box-shadow`):** añadidos `APP_VER`, `PATCH`, `showPatch()` y `checkPatch()` (guarda `notas_v1_ver` en `localStorage` para mostrarse una sola vez tras cada actualización, y botón **«Novedades (v1.1.0)»** en el menú lateral para reabrirla). — Kai
+
+### index-P.html (`v1.1.1`) — P10 Lote 1: «Atrás» en capas, rechazo de palma y deshacer persistente (27-12-2026)
+- Base: `index.html` (`v1.1.0`, revisión de Giselle en `Informacion dada por Giselle (Claude)/revision-OB.7-problemas.md`, puntos #5, #6, #7 y #9). Copia local `index-P.html` (excluida por `.gitignore`) y publicada en `index.html` (`main`).
+- **#5 y #6 (`backButton`):** orden en capas: diálogo `.md` (`.no?.click()`, fallback `m.click()`), panel `.bw`, `#tgp`, `#fabw`, paleta `.pcp.o` (`pop._close`), deslizador `.sl` (`sl._close`), submenú `#fl`, mini nota, hoja superior `#shs` (`.hd button[data-s="closed"]`), proyecto (`#back`), salir.
+- **#7 (rechazo de palma en `dibujo()`):** `ptrs` guarda `t: e.pointerType`; `hasPen()` ignora eventos `touch` mientras haya `pen` activo, y un `pen` limpia cualquier `touch` previo que haya iniciado `pz` por error. Zoom/deshacer con dos dedos siguen funcionando sin lápiz activo.
+- **#9 (`undoC`):** pila `undo` guardada por `f.id` fuera de `dibujo()` para conservarla al cambiar tamaño/minimizar hoja; se limpia en `sheets()` al cambiar de proyecto (`shP !== cur`).
+- **Notas del parche:** `APP_VER` subido a `'1.1.1'`. Sin `mask` ni `box-shadow` nuevos. — Kai

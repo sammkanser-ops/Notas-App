@@ -303,8 +303,8 @@ const sync=()=>{w.querySelectorAll('input[data-k]').forEach(i=>{i.value=curT[i.d
 w.querySelectorAll('input[data-k]').forEach(i=>i.oninput=()=>{curT[i.dataset.k]=_h6(i.value)||TH0[i.dataset.k];i.previousElementSibling.textContent=curT[i.dataset.k];applyTheme(curT)});
 w.querySelectorAll('[data-pr]').forEach(b=>b.onclick=()=>{Object.assign(curT,THP[+b.dataset.pr][1]);sync()});
 w.querySelector('#thR').onclick=()=>{Object.assign(curT,TH0);sync()}},()=>applyTheme(prev))}
-const APP_VER='1.1.0';
-const PATCH=['Colores personalizables: 5 temas listos y selectores propios (carpetas y menú de opciones incluidos).','Mini notas rápidas de texto o lienzo desde el botón +.','Nodos de título editables con doble toque y conectores arriba/abajo.','Editor de texto con fuente Lexend, negrita (B), cursiva (I), tamaño por fragmento (A−/A+) y barra sobre el teclado en teléfono.','Lienzo con estabilizador, marcador, cuadrícula nítida y últimos 8 colores usados (predeterminado negro).','Etiquetas con color 100% personalizable y últimos 8 colores.','Grupos con colores adaptados al tema y sin superposición al crearlos.'];
+const APP_VER='1.1.1';
+const PATCH=['Botón «Atrás» en Android: ahora cierra primero diálogos, menús emergentes y la hoja abierta antes de salir del mapa.','Rechazo de palma en el lienzo: apoyar la mano mientras dibujas con lápiz ya no cancela el trazo.','Deshacer persistente en el lienzo: el historial de deshacer ya no se borra al minimizar o cambiar el tamaño de la hoja.'];
 function showPatch(){const m=document.createElement('div');m.className='md';m.innerHTML='<div class="bx"><div class="pn-h"><b>Novedades</b><span class="pn-v">v'+esc(APP_VER)+'</span></div><ul class="pn-l">'+PATCH.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><div class="rw"><button class="ok">Entendido</button></div></div>';const close=()=>{try{localStorage.setItem(K+'_ver',APP_VER)}catch(_){}m.remove()};m.querySelector('.ok').onclick=close;m.onclick=e=>{if(e.target===m)close()};document.body.append(m)}
 function checkPatch(){try{if(localStorage.getItem(K+'_ver')!==APP_VER)showPatch()}catch(_){}}
 function bk(P){const w=document.createElement('div');w.className='bkw';w.innerHTML='<div class="th">Personalizar</div><button class="bkb" data-a="th">Colores de la app</button><div class="th">Respaldo</div><button class="bkb" data-a="j">Descargar respaldo (.json)</button><button class="bkb" data-a="c">Cargar respaldo</button><button class="bkb" data-a="i">Importar proyecto</button><button class="bkb" data-a="m">Exportar todo a Markdown</button><button class="bkb" data-a="n">Novedades (v'+esc(APP_VER)+')</button><input type="file" data-f="c" accept=".json,application/json" hidden><input type="file" data-f="i" accept=".json,application/json" hidden>';
@@ -323,11 +323,12 @@ const sd=(px,py,ax,ay,bx,by)=>{const dx=bx-ax,dy=by-ay,l=dx*dx+dy*dy;let t=l?((p
 function simp(p,t){const n=p.length;if(n<3)return p;const keep=new Uint8Array(n),st=[[0,n-1]],t2=t*t;keep[0]=keep[n-1]=1;
 while(st.length){const[a,b]=st.pop();let m=0,k=-1;for(let i=a+1;i<b;i++){const d=sd(p[i][0],p[i][1],p[a][0],p[a][1],p[b][0],p[b][1]);if(d>m){m=d;k=i}}if(k>=0&&m>t2){keep[k]=1;st.push([a,k],[k,b])}}
 return p.filter((_,i)=>keep[i])}
+const undoC=new Map();
 function dibujo(f,dz){f.strokes=f.strokes||[];const P=f.pen=f.pen||{w:2,a:100,c:'#000000',st:0},V=f.view=f.view||{x:0,y:0,z:1};if(P.c=='#ffffff')P.c='#000000';if(P.st==null)P.st=0;const E=P.er=P.er||{w:12,a:100},H=P.hl=P.hl||{w:18,a:35,c:'#ffea00',st:0};
 const cvs=document.createElement('canvas'),c=cvs.getContext('2d'),base=document.createElement('canvas'),bc=base.getContext('2d'),tmp=document.createElement('canvas'),tc=tmp.getContext('2d');
 dz.innerHTML='<div class="dtab"><i class="tl"></i><i class="tm"></i><i class="tr2"></i><div class="tbs"><button data-t="pen" class="on" style="background-image:var(--sl)"></button><button data-t="hl" style="background-image:var(--sm)"></button><button data-t="er" style="background-image:var(--sg)"></button><button data-a="u" style="background-image:var(--sd)"></button><button data-p="w" style="background-image:var(--sw)"></button><button data-p="st" style="background-image:var(--sst)"></button><button data-t="sel" style="background-image:var(--ss)"></button><button class="col" data-a="c"></button></div><button class="dd3" data-a="tg"></button></div><div class="sl" hidden><span></span><b></b><button data-d="-1">−</button><input type="range"><button data-d="1">+</button><div class="opa" hidden><span>Opacidad</span><b></b><button data-od="-5">−</button><input type="range" min="10" max="100" step="5"><button data-od="5">+</button></div></div><input type="color" hidden>';dz.prepend(cvs);
 const dt=dz.querySelector('.dtab'),sl=dz.querySelector('.sl'),rg=sl.querySelector('input'),opw=sl.querySelector('.opa'),oprg=opw.querySelector('input'),ci=dz.querySelector('input[type=color]'),dpr=()=>devicePixelRatio||1;
-let tp=null,tool='pen',open=null,ln=null,sm=null,er=null,ep=null,le=null,undo=[],ptrs=new Map(),pz=false,pin=null,bv=null,dirty=true,raf=0,vh=300,vw=400,zm=.4,wt=0,sel=null,lz=null,mv=null,sb=null,selL=null;const tv=()=>tool=='er'?E:tool=='hl'?H:P,ink=()=>tool=='hl'?H:P;
+let tp=null,tool='pen',open=null,ln=null,sm=null,er=null,ep=null,le=null,undo=undoC.get(f.id)||(undoC.set(f.id,[]),undoC.get(f.id)),ptrs=new Map(),pz=false,pin=null,bv=null,dirty=true,raf=0,vh=300,vw=400,zm=.4,wt=0,sel=null,lz=null,mv=null,sb=null,selL=null;const tv=()=>tool=='er'?E:tool=='hl'?H:P,ink=()=>tool=='hl'?H:P;
 const clampV=()=>{V.z=Math.min(8,Math.max(zm,V.z));V.x=Math.min(0,Math.max(Math.min(0,vw-f.pw*V.z),V.x));V.y=Math.min(0,Math.max(Math.min(0,vh-f.ph*V.z),V.y))};
 const setT=(k,v)=>k.setTransform(dpr()*v.z,0,0,dpr()*v.z,dpr()*v.x,dpr()*v.y);
 const W=e=>{const r=dz.getBoundingClientRect();return[Math.min(f.pw,Math.max(0,(e.clientX-r.left-V.x)/V.z)),(e.clientY-r.top-V.y)/V.z]};
@@ -418,7 +419,7 @@ const pop=document.createElement('div');pop.className='pcp';dz.append(pop);let c
 function commitInk(){if(cpDirty){pushRec('penC',DEF_PEN,ink().c);cpDirty=false}}
 function h2v(x){const n=parseInt(x.slice(1),16),r=(n>>16&255)/255,g=(n>>8&255)/255,b=(n&255)/255,mx=Math.max(r,g,b),d=mx-Math.min(r,g,b);let h=0;if(d){h=mx==r?((g-b)/d+6)%6:mx==g?(b-r)/d+2:(r-g)/d+4;h*=60}return[h,mx?d/mx:0,mx]}
 function v2h(h,s,v){const f=n=>{const k=(n+h/60)%6;return v-v*s*Math.max(0,Math.min(k,4-k,1))},x=n=>Math.round(f(n)*255).toString(16).padStart(2,'0');return'#'+x(5)+x(3)+x(1)}
-function pcClose(){commitInk();pop.classList.remove('o')}
+function pcClose(){commitInk();pop.classList.remove('o')}pop._close=pcClose;
 function pcPos(){const r=dt.querySelector('.col').getBoundingClientRect(),z0=dz.getBoundingClientRect();
 pop.style.left=Math.round(r.right-z0.left+10)+'px';pop.style.top=Math.round(Math.max(8,Math.min(z0.height-pop.offsetHeight-8,r.top-z0.top+r.height/2-pop.offsetHeight/2)))+'px'}
 function pcPal(){const L=getRec('penC',DEF_PEN),c0=String(ink().c).toLowerCase(),inP=L.includes(c0);
@@ -447,6 +448,7 @@ dz.addEventListener('pointerdown',e=>{if(!e.target.closest('.pcp,.col'))pcClose(
 const cfg={w:{n:'Grosor',min:.5,max:60,st:.5},st:{n:'Estabilizador',min:0,max:10,st:1}};
 function showSl(){if(tool=='sel')open=null;if(tool=='er'&&open=='st')open=null;dt.querySelectorAll('[data-p]').forEach(b=>{const off=tool=='sel'||(tool=='er'&&b.dataset.p=='st');b.style.opacity=off?.3:'';b.style.pointerEvents=off?'none':''});
 sl.hidden=!open;dt.querySelectorAll('[data-p]').forEach(b=>b.classList.toggle('on',b.dataset.p==open));if(!open)return;const k=cfg[open];rg.min=k.min;rg.max=k.max;rg.step=k.st;rg.value=tv()[open]||0;sl.children[0].textContent=k.n+(tool=='er'?' (goma)':tool=='hl'?' (marcador)':'');sl.children[1].textContent=tv()[open]||0;const showO=tool=='hl'&&open=='w';opw.hidden=!showO;if(showO){oprg.value=H.a;opw.querySelector('b').textContent=H.a+'%'}}
+sl._close=()=>{open=null;showSl()};
 const setV=v=>{const k=cfg[open];tv()[open]=Math.min(k.max,Math.max(k.min,+v));showSl();save()};
 const setO=v=>{H.a=Math.min(100,Math.max(10,+v));showSl();save()};
 rg.oninput=()=>setV(rg.value);sl.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>setV((tv()[open]||0)+b.dataset.d*cfg[open].st));
@@ -456,13 +458,14 @@ dt.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.t){c
 else if(b.dataset.p){open=open==b.dataset.p?null:b.dataset.p;showSl()}
 else if(b.dataset.a=='c')pcTog();else if(b.dataset.a=='tg')dt.classList.toggle('c');
 else if(b.dataset.a=='u')undoOne()};
-dz.onpointerdown=e=>{if(e.target.closest('.dtab,.sl,.pcp')||!f.pw)return;dz.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+const hasPen=()=>[...ptrs.values()].some(q=>q.t==='pen');
+dz.onpointerdown=e=>{if(e.target.closest('.dtab,.sl,.pcp')||!f.pw)return;if(e.pointerType==='touch'&&hasPen())return;if(e.pointerType==='pen'){for(const[id,q]of[...ptrs])if(q.t==='touch')ptrs.delete(id);if(pz){pz=false;pin=null;tp=null}}dz.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY,t:e.pointerType});
 if(ptrs.size>=2){if(er&&er.length){restore(er);inv()}tp=ptrs.size==2?{t:Date.now(),m:false,p:[...ptrs.values()].map(q=>({x:q.x,y:q.y}))}:null;er=null;ep=null;le=null;ln=null;sm=null;lz=null;if(mv){mv=null;dirty=true}pz=true;const[a,b]=[...ptrs.values()],r=dz.getBoundingClientRect();pin={d:Math.hypot(a.x-b.x,a.y-b.y)||1,z:V.z,wx:((a.x+b.x)/2-r.left-V.x)/V.z,wy:((a.y+b.y)/2-r.top-V.y)/V.z};sched();return}
 if(pz)return;
 if(tool=='sel'){selDown(e);return}
 if(tool=='er'){er=[];le=null;const r=dz.getBoundingClientRect();ep=[e.clientX-r.left,e.clientY-r.top];eraseTo(...W(e));sched()}
 else{const q=W(e);sm=[q[0],q[1]];ln=tool=='hl'?{c:H.c,w:H.w,a:H.a,m:1,p:[q]}:{c:P.c,w:P.w,p:[q]};sched()}};
-dz.onpointermove=e=>{if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+dz.onpointermove=e=>{if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY,t:e.pointerType});
 if(ptrs.size>=2&&pin){const[a,b]=[...ptrs.values()],r=dz.getBoundingClientRect();if(tp&&!tp.m&&(Math.hypot(a.x-tp.p[0].x,a.y-tp.p[0].y)>12||Math.hypot(b.x-tp.p[1].x,b.y-tp.p[1].y)>12))tp.m=true;V.z=Math.min(8,Math.max(zm,pin.z*Math.hypot(a.x-b.x,a.y-b.y)/pin.d));V.x=(a.x+b.x)/2-r.left-pin.wx*V.z;V.y=(a.y+b.y)/2-r.top-pin.wy*V.z;clampV();sched();return}
 if(pz)return;const evs=e.getCoalescedEvents?e.getCoalescedEvents():[];const L=evs.length?evs:[e];
 if(lz||mv){selMove(L);return}
@@ -714,7 +717,7 @@ hd.onpointermove=ev=>{f.px=Math.min(innerWidth-r.width,Math.max(0,ev.clientX-ox)
 hd.onpointerup=()=>{hd.onpointermove=null;save()}}}
 return d}
 function sheets(){const S=$('#shs'),T=$('#tabs');T.innerHTML='';
-if(shP!==cur){shC.forEach(v=>v.el.remove());shC.clear();shP=cur}
+if(shP!==cur){shC.forEach(v=>v.el.remove());shC.clear();undoC.clear();shP=cur}
 const want=new Map();if(cur)cur.folders.forEach(f=>{if(f.kind!='title'&&(f.sheet=='full'||f.sheet=='small'))want.set(f.id,f)});
 shC.forEach((v,id)=>{const f=want.get(id);if(!f||f!==v.f||f.sheet!=v.mode){v.el.remove();shC.delete(id)}});
 want.forEach((f,id)=>{const v=shC.get(id);if(!v){const el=mkSheet(f);shC.set(id,{f,mode:f.sheet,el});S.append(el)}else{const cb=v.el.querySelector('.cb');if(cb)cb.style.background=f.color}});
@@ -761,11 +764,15 @@ busy=false}
 if(FS){document.addEventListener('visibilitychange',()=>{if(document.hidden&&FSOK){fsAll=true;fsFlush()}});window.addEventListener('pagehide',()=>{if(FSOK){fsAll=true;fsFlush()}})}
 // botón "atrás" de Android: cierra ventanas, vuelve al menú y, desde el menú, sale
 if(NAT&&Capacitor.Plugins&&Capacitor.Plugins.App){const A=Capacitor.Plugins.App;
-A.addListener('backButton',()=>{const m=document.querySelector('.md');if(m){m.click();return}
+A.addListener('backButton',()=>{const m=document.querySelector('.md');if(m){const no=m.querySelector('.no');if(no)no.click();else m.click();return}
 const bk=document.querySelector('.bw .bk');if(bk){bk.dispatchEvent(new Event('pointerdown'));bk.dispatchEvent(new Event('pointerup'));return}
+const tp=$('#tgp');if(tp&&tp.classList.contains('o')){tp.classList.remove('o');$('#menu').classList.remove('tp');return}
 const fw=$('#fabw');if(fw&&fw.classList.contains('o')){fw.classList.remove('o');return}
+const pcp=document.querySelector('.pcp.o');if(pcp){if(pcp._close)pcp._close();else pcp.classList.remove('o');return}
+const sl=document.querySelector('.sl:not([hidden])');if(sl){if(sl._close)sl._close();else sl.hidden=true;return}
+const fl=$('#fl');if(fl&&fl.classList.contains('o')){flo(false);return}
 if(cur&&cur.type=='mini'){if(cur.folders[0])cur.folders[0].sheet='closed';save();menu();return}
-if(cur){$('#back').click();return}A.exitApp()});
+if(cur){const sh=$('#shs').lastElementChild;if(sh){const xb=sh.querySelector('.hd button[data-s="closed"]');if(xb){xb.click();return}}$('#back').click();return}A.exitApp()});
 A.addListener('appStateChange',s=>{if(!s.isActive&&FSOK)fsFlush()})}
 penScroll($('#list'));penScroll($('#tgp'));
 if(FS){db={tags:[],projects:[]};fsLoad().then(d=>{db=d;FSOK=true;try{if(!localStorage.getItem(K+'_m')){localStorage.setItem(K+'_m','1');if(!d.projects.length){const o=load();if(o.projects.length){db=o;aviso('Se importaron '+o.projects.length+' proyecto(s) del almacenamiento anterior');fsSchedule()}}}}catch(e){}applyTheme(db.theme);menu();checkPatch()}).catch(e=>{aviso('Archivos no disponibles ('+msg(e)+'): se usa el almacenamiento interno');db=load();applyTheme(db.theme);menu();checkPatch()})}
