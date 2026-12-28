@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-T.1.html` (**`v1.3.9`** — 28-12-2026)
+- **Versión actual:** `index.html` / `index-T.2.html` (**`v1.4.0`** — 28-12-2026)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -34,11 +34,11 @@
   - **Android (Capacitor `FS`):** `Documentos/Notas/proyectos/<Nombre>__<id>.json`, `meta.json`, `imagenes/*.jpg`, `respaldos/*.json`. Copias `.bak` creadas con `FS.copy` nativo (fallback `writeFile`) y recuperación automática en `fsLoad()`. Si falla el acceso a archivos, abre en **modo solo lectura** (`fsErr`).
   - **Web / GitHub Pages:** `save()` con retardo (350–900 ms) + volcado en `visibilitychange`/`pagehide`/`menu()`, guardado en **IndexedDB** (`notas_db_v1`, migración automática desde `localStorage` y fallback si no hay IndexedDB).
 - **Rendimiento (medido en tablet Android):**
-  - Un solo `#wd` (5000×5000) con `transform` en `tf()`.
-  - **NO añadir `mask` CSS ni `box-shadow` grandes** en nodos repetidos.
-  - `#selL` (selección) y `#ghd` (fantasma de arrastre) **fuera de `#wd`** (`will-change: transform`, `z-index: 3`).
-  - Cables permanentes como tramos HTML ortogonales en `#cl` (`#sv` en `display: none` salvo durante `link` y `kn`).
-  - Conservar `body.split` (`>= 700 px` texto en vista dividida), `body.cov` (oculta mapa bajo hoja completa), formato `v:1` de importación/exportación de proyectos y `dibujo()` (estabilizador `st`, marcador `hl` en `multiply`, cuadrícula viva en `frame()`, rechazo de palma y `undoC` persistente).
+  - **Motor de mapa por zonas GPU (`#mapW` + `#mapO`):** `#mapW` movido por CSS `translate3d(...) scale(z)` (`will-change: transform`) con `<canvas>` fijos `1024×1024` (nunca redimensionados ni `createPattern`/`SVG Image` para evitar fallback a CPU en WebView), **LOD de 3 niveles según `z * dpr`** (`TZS = [1008, 504, 240]`, debounce `140 ms` al subir) y fondo que inicia al `2×` del viewport creciendo automáticamente hasta `5000×5000` (`fitScene()`). Overlay `#mapO` oculto en reposo (`_dragSkip` en `db.liveDrag`).
+  - **NO añadir `mask` CSS ni `box-shadow` grandes** en nodos repetidos, ni `.clip()`, ni `createPattern(offscreenCanvas)`, ni redimensionar buffers GPU de tiles en gestos.
+  - **Lienzo `dibujo()` por zonas (`512×512`) + índice espacial (`256 px`):** caché LRU (`MAX_DTILES=36`), `tmp` fijo `512×512` para `multiply`/opacidad/borrador, fallback de LOD pintado para evitar bordes blancos y commit atómico prioritario en tiles tocados por trazos recién soltados.
+  - **Matriz y miniaturas:** `srvMinimapSvg()` usa 3 niveles icónicos fijos (`<= 13` primitivas), `.mx-st` con `will-change: transform` y caché `mxScR` en `mxTf()`.
+  - Conservar `body.split` (`>= 700 px` texto en vista dividida), `body.cov` (oculta mapa bajo hoja completa), formato `v:1`/`v:2` `.knts` y `dibujo()` (estabilizador `st`, marcador `hl` en `multiply`, cuadrícula viva en `frame()`, rechazo de palma y `undoC` persistente).
 
 ---
 
@@ -92,12 +92,18 @@
   - **Arrastre de matriz sin *layout thrashing*:** `d.scR`/`d.cells` cacheados al iniciar el arrastre, búsqueda por `hitCell()` sin `elementFromPoint` y cambios de clase mediante `setDrop()`/`clrDrop()` solo al cambiar de celda o mitad; doble lectura de `getBoundingClientRect()` eliminada en `pointerdown`.
   - **Lotes DOM y `resize` unificado:** `DocumentFragment` en `draw()`, `drawG()` y `cablesBuild()` (`gl.textContent=''`, `CL.textContent=''`), eliminada la llamada duplicada a `mxRefreshActiveSrv()` en `draw()`, eliminado el helper muerto `PM`, y fusionados los 3 listeners `resize` (`window.onresize`, matriz y hojas) en un único `requestAnimationFrame` que omite `#cv` en proyectos `matrix`/`mini`.
   - **Reutilización:** fábrica compartida `mkColorPop(o)` unificando ambos selectores `.pcp` (`pop` de `dibujo()` y `#fpcp` de carpetas/bloques, preservando el preview aislado de `P.5.1`). Archivo reducido de `476 167 B` a `473 858 B` sin `box-shadow` ni `mask` nuevos. — Kai
+- **`index-T.2` (`v1.4.0` — Motor de mapa GPU por zonas, LOD 3 niveles `dpr`, lienzo `512×512` y spinner flotante):**
+  - **Mapa por zonas (`#mapW` + `#mapO`) — 90 FPS confirmados en tablet:** tiles fijos `1024×1024` (`MAX_TILES=42`, primitivas GPU puras, 0 `createPattern`, 0 `SVG Image`), **LOD automático de 3 niveles según `z * dpr`** (`TZS=[1008,504,240]`, debounce `140 ms` al subir, L0/L1 permanecen visibles hasta terminar de pintar el nivel superior para evitar parpadeos) y fondo que inicia en `2×` del viewport creciendo automáticamente hasta `5000×5000` (`fitScene()`).
+  - **Interacción mapa y «Apariencia»:** bloqueo de solapamiento entre carpetas/grupos (`fOv`/`gOvAt`) con reversión al soltar, cancelación de arrastre en pellizco (`cancelDrag()`), opción persistente `db.liveDrag` («Arrastre en tiempo real» en `Apariencia` / `meta.json`) y selector propio `mkColorPop({startCustom:true})` en reemplazo del `<input type="color">` nativo.
+  - **Matriz y Macroproyecto ligeros:** `srvMinimapSvg()` reemplazado por 3 niveles icónicos fijos (`0`→«Sin nodos», `1–9`→6 prims, `10–39`→8 prims, `>=40`→13 prims), `will-change: transform` en `.mx-st` y caché `mxScR` en `mxTf()`.
+  - **Lienzo `dibujo()` por zonas (`512×512`) + índice espacial (`256 px`):** caché LRU (`MAX_DTILES=36`, `tmp` fijo `512×512`), fallback de LOD pintado para eliminar bordes blancos en paneo/zoom, **commit atómico prioritario** (`prio`) para evitar cortes en trazos largos recién soltados en PC y limpieza `dz._cleanup()` al cerrar hojas.
+  - **Indicador flotante de carga (`#busyPill` + `withBusy`):** píldora fija (sin `box-shadow` ni `mask`) conectada en `sheet()` (`#expP`, `#shrP`, `#shrL`, `#toMac`), `bk(P)` (`j`, `c`, `i`, `m`), `restaurarRespaldo()` y `#bnim`. Todos los artefactos DEV eliminados (`index.html` = `index-T.2.html` = `499 517 B`, claves PROD `notas_v1`/`notas_db_v1`/`Notas`). — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
 - **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
-- **Pendientes opcionales:** recompilar instalador de PC con `v1.3.9` cuando se desee, ajuste de miniatura del Server (cuando se indique), actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
+- **Pendientes próximos:** pantalla de carga inicial al abrir la app (pendiente de diseño del usuario), revisión de estructura `index`/migración, recompilar instalador de PC con `v1.4.0` cuando se desee, actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
 
 — Kai
