@@ -2,31 +2,32 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-T.2.html` (**`v1.4.0`** — 28-12-2026)
+- **Versión actual:** `src/` → `index.html` (**`v1.4.0`** modular Vite — 28-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
-- **Archivos rastreados en Git:** `index.html`, `contexto-actual.md`, `historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*` e `Informacion dada por Giselle (Claude)/` están excluidas por `.gitignore`.
+- **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd test` (Vitest + jsdom).
+- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `contexto-actual.md`, `historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*` e `Informacion dada por Giselle (Claude)/`.
 
 ---
 
 ## 1. Flujo y reglas de trabajo
 
-- **Roles:** el usuario lleva diseño, ideas y pruebas en PC/tablet/teléfono; **Kai** edita directamente `index.html` en esta carpeta; **Giselle (Claude)** hace auditorías y deja planes en `Informacion dada por Giselle (Claude)/`.
+- **Roles:** el usuario lleva diseño, ideas y pruebas en PC/tablet/teléfono; **Kai** edita los módulos en `src/` (generando `index.html` vía Vite); **Giselle (Claude)** hace auditorías y deja planes en `Informacion dada por Giselle (Claude)/`.
 - **No programar hasta que se indique:** primero análisis/propuesta, esperar aprobación.
 - **Estilo:** respuestas breves, técnicas, sin relleno; firmar entradas de historial con `— Kai`.
 - **Entrega por versión:**
-  1. Editar `index.html`, subir `APP_VER` y actualizar `PATCH` (notas del parche).
-  2. Guardar copia local versionada (`index-P.3.html`, etc., nunca pisar copias previas).
-  3. Verificar sintaxis con `node --check` en ambos `<script>` y correr pruebas unitarias en Node.
+  1. Editar `src/` (y `app.html` si aplica), subir `APP_VER` en `src/core/state.js` (y `version` en `package.json`) y actualizar `PATCH`.
+  2. Ejecutar `npm.cmd run build` (actualiza `dist/index.html` e `index.html` autocontenido con marcador `<!-- const APP_VER='...' -->` para `C:\notas-app-pc\scripts\sync-web.js`).
+  3. Ejecutar `npm.cmd test` (Vitest + jsdom).
   4. Registrar cambios solo en este archivo (`contexto-actual.md`; `historial-rendimiento.md` queda cerrado hasta terminar los lotes), luego `commit` y `push` a `main`.
 
 ---
 
 ## 2. Arquitectura e invariantes obligatorias (NO romper)
 
-- **Archivo único (`index.html`):** corre en navegador (PC/Android/iPhone Safari vía GitHub Pages) y empaquetado con Capacitor en Android (`Kotas.apk`).
+- **Código modular (`src/`) → salida única (`index.html`):** `app.html` + `src/styles/app.css` + 14 módulos JS (`core/{state,dom,color,model}`, `storage/{busy,web,fs}`, `knts/codec`, `canvas/dibujo`, `map/engine`, `matrix/matrix`, `ui/{sheets,menu}`, `main.js`). `vite-plugin-singlefile` compila todo en un `index.html` autocontenido (`468 083 B`, `188.29 kB` gzip) que alimenta sin cambios GitHub Pages, Electron PC (`C:\notas-app-pc`) y Capacitor Android (`C:\notas-app\www\index.html`).
 - **Modelo de datos:** `db = { projects[], tags[], theme?, penC?, tagC?, folC? }`.
   - Proyectos normales (`folders[]`, `groups[]`, `links[]`, `tagId`) y mini-notas (`type: 'mini'`, 1 carpeta `text` o `draw`).
   - Nodos (`folders[]`): `text` (`f.html` saneado + `f.text`), `draw` (`strokes[]`, `pen`, `view`), `img` (`img`, `th`, `w`, `h`), `title` (`name`, `w`, `h`, entradas arriba / salidas abajo).
@@ -98,12 +99,16 @@
   - **Matriz y Macroproyecto ligeros:** `srvMinimapSvg()` reemplazado por 3 niveles icónicos fijos (`0`→«Sin nodos», `1–9`→6 prims, `10–39`→8 prims, `>=40`→13 prims), `will-change: transform` en `.mx-st` y caché `mxScR` en `mxTf()`.
   - **Lienzo `dibujo()` por zonas (`512×512`) + índice espacial (`256 px`):** caché LRU (`MAX_DTILES=36`, `tmp` fijo `512×512`), fallback de LOD pintado para eliminar bordes blancos en paneo/zoom, **commit atómico prioritario** (`prio`) para evitar cortes en trazos largos recién soltados en PC y limpieza `dz._cleanup()` al cerrar hojas.
   - **Indicador flotante de carga (`#busyPill` + `withBusy`):** píldora fija (sin `box-shadow` ni `mask`) conectada en `sheet()` (`#expP`, `#shrP`, `#shrL`, `#toMac`), `bk(P)` (`j`, `c`, `i`, `m`), `restaurarRespaldo()` y `#bnim`. Todos los artefactos DEV eliminados (`index.html` = `index-T.2.html` = `499 517 B`, claves PROD `notas_v1`/`notas_db_v1`/`Notas`). — Kai
+- **`v1.4.0` modular (migración a Vite + Vitest, paridad 100%):**
+  - Separado `index-T.2.html` en `app.html`, `src/styles/app.css` (copia exacta) y 14 módulos ES en `src/` (`core/`, `storage/`, `knts/`, `canvas/`, `map/`, `matrix/`, `ui/`, `main.js`).
+  - Configurado `vite.config.js` (`vite-plugin-singlefile`) + `scripts/sync-dist.mjs`, que genera `dist/index.html` e `index.html` raíz (`468 083 B`, `188.29 kB` gzip; antes `499 517 B`) inyectando `<!-- const APP_VER='1.4.0' -->` para compatibilidad con `C:\notas-app-pc\scripts\sync-web.js`.
+  - Suite `tests/app.test.js` (Vitest + jsdom): **10/10** pasando (modelo, dom, color, busy, `.knts`, `srvMinimapSvg`, `map/engine` con LOD 3 niveles + auto-crecimiento, `canvas/dibujo` con 10k trazos + commit atómico 4/4, invariantes PROD/CSS — `box-shadow` 8/8 y `mask:` estándar 7/7 — y arranque limpio del `index.html` compilado). `index-T.2.html` permanece intacto como referencia pre-Vite. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
 - **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
-- **Pendientes próximos:** pantalla de carga inicial al abrir la app (pendiente de diseño del usuario), revisión de estructura `index`/migración, recompilar instalador de PC con `v1.4.0` cuando se desee, actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
+- **Pendientes próximos:** pantalla de carga inicial al abrir la app (pendiente de diseño del usuario), guardado incremental por trazo (SQLite WAL / tablas IndexedDB para eliminar las pausas de guardado de `83–169 ms`), recompilar instalador de PC y APK Android con `v1.4.0` modular cuando se desee, actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
 
 — Kai

@@ -11,3 +11,5 @@ Lexend/Codigo lexend.txt
 *.apk
 *.gz
 index-*.html
+node_modules/
+dist/
