@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-R.6.html` (**`v1.3.6`** — 28-12-2026)
+- **Versión actual:** `index.html` / `index-R.7.html` (**`v1.3.7`** — 28-12-2026)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -80,12 +80,14 @@
 - **`index-R.6` (`v1.3.6` — Fix cuadritos GPU Android en matriz + conectar con clics en nodos normales):**
   - **Causa medida en traces (`Trace-20261228T113015.json.gz` y `Trace-20261228T113057.json.gz`):** `mxDraw()` llamaba a `mxTf()`, que activaba/desactivaba `willChange: transform` en `#mxSt` (+220 ms post-clic), provocando promoción/democión de tiles GPU en Android; además `syncTabHeights()` reescribía `--mtb`/`--tb` en `documentElement` sin cambios (repintado gigante `6960×6991`/`8550×8693` en `#wd`). Corregido eliminando `willChange` temporal en `mxTf()` (con caché `ST._tf` y `''` en identidad), cacheando `--mtb`/`--tb` en `syncTabHeights()` y aislando `#cv,#mxSc{contain:layout paint}`.
   - **Conectar con clics en nodos normales (`#cv`):** con `#bc` activo, tocar una salida `.pt.out` la arma (`mapConnFrom` / `.pt.src`, sin abrir `#sv`), tocar una entrada `.pt.in` de otro nodo crea o quita el cable (`mapToggleLink`), y doble toque en cualquier puerto desconecta (`mapDisconnectPort`). Arrastrar `> 6 px` desde `.pt.out` y cortar trazando en vacío se mantienen intactos; se limpia `mapConnFrom` al apagar `#bc`, activar `#bs`, cambiar de mapa/proyecto o tocar `#mxSc`. Sin `box-shadow` ni `mask` nuevos. — Kai
+- **`index-R.7` (`v1.3.7` — Fix cables desplazados al cambiar de mapa en Macroproyecto; cierre de serie `index-R`):**
+  - `mxSwitchMap()`, `mxDelRow()`, `mxDelCol()` y `#bd.onclick` reiniciaban `tx = ty = 0; z = 1;` sin llamar a `tf()` antes de `draw()`; cuando ambos mapas compartían el mismo `SCW/SCH`, `#wd.style.transform` quedaba pegado en el mapa anterior y `calib()` contaminaba `PO` usando `W()`. Ahora se llama a `tf()` antes de `draw()` en los 4 puntos y `calib()` mide los puertos respecto al rectángulo de su propia carpeta `.fd` (`scale = dr.width / fw(f)`, referencia `d` guardada en `FE`), quedando inmune a paneo/zoom/paneles y sin afectar `PO` si `#cv` está oculto. Sin `box-shadow` ni `mask` nuevos. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **Siguiente etapa — Confirmación en APK y pulido:** probar `v1.3.6` en tablet Android (confirmar que desaparecen los cuadritos al crear fila/server y probar conectar con clics en nodos normales), ajuste de miniatura del Server (cuando se indique) y actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde.
+- **Serie `index-R` (`v1.3.0`–`v1.3.7`) cerrada:** el usuario recompilará el instalador de PC por su cuenta. Queda pendiente únicamente confirmación en tablet Android de `v1.3.6`/`v1.3.7`, ajuste de miniatura del Server (cuando se indique) y actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde.
 - **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
 
 — Kai
