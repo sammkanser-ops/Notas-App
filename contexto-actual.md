@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-R.4.html` (**`v1.3.4`** — 28-12-2026)
+- **Versión actual:** `index.html` / `index-R.5.html` (**`v1.3.5`** — 28-12-2026)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -71,12 +71,18 @@
   - Corregido `#fls .ib` (`position: relative`) para que `#bnim:before` no intercepte los clics de `#bnms` (Microserver) ni `#bnsr` (Server); movido el margen de `.mx-sc` a `left: 54px` (`padding-left/top: 0`) para recortar exactamente al borde de `Fila`/`Col`; altura fija de media casilla para Microservers solos (`flex: 0 0 calc(50% - 3px)`).
   - Tarjetas Server (3 pisos) y Microserver fieles a `servers.kra` / `serversblanco.kra` sin `box-shadow` ni `mask`: **Carpetas (`--fd`)** en `Fondo microserver`/`Fondo server 2`; **Bordes y barras (`--bd`)** en `Fondo server`, `Decoración 2`/`2 server` (pestaña superior derecha + 3 barras horizontales sobresalientes a la izquierda); **color del bloque (`--bc`)** en `Decoracion 1`/`1server` (2 cuadros y ventilación `| | █`) y conectores; **Textos e iconos (`--tx`)** en `−/+` horizontales (`both` en la esquina superior del Microserver, `in`/`out` independientes en el piso 3 del Server).
   - **Matriz normal unificada** (`body.mx-only`): comparte la cuadrícula grande, bloques Server/Microserver y cables puerto a puerto (sin `#nodos`, tipo de proyecto, `↗` ni miniatura; `#ba` abre `#fls` solo con Microserver y Server). `normMatrix()` migra bloques/enlaces antiguos; crear un bloque en una casilla con un Server lo convierte en 2 Microservers conservando ID, texto, color y cables en el superior. — Kai
+- **`index-R.5` (`v1.3.5` — UX de matriz: desconexión, slots libres, ruteo, filas numéricas y zoom):**
+  - **Desconexión de cables:** doble clic/doble toque sobre cualquier puerto `.sv-pt` (`mxDisconnectPort`, con o sin `#bc` activo) elimina los cables conectados a ese puerto y limpia `MX.connFrom`.
+  - **Microservers independientes arriba/abajo:** `normMatrix()` y `mxReindexCell()` preservan `slot: 0 | 1` incluso cuando hay un solo Microserver; `mxFreeSlot()` y `.mx-b.mic.bot { margin-top: auto }` respetan la mitad seleccionada/soltada, con feedback visual `drop-t`/`drop-b`.
+  - **Ruteo por pasillos (`mxRoutePoints`):** padding `.mx-cell` ampliado a `8px 14px`; coordenadas desescaladas (`1 / mxZ`); cables entre columnas vecinas pasan por el pasillo vertical compartido, microservers de la misma casilla por el hueco central y el resto (misma columna, retroceso o salto) por el pasillo horizontal más cercano sin cruzar el interior de ningún servidor (119 casos verificados en Node).
+  - **Filas delgadas solo con número:** `.mx-rh` reducido a `40px` (`36px` en móvil), muestra únicamente el índice automático `1..n` (también en `mkMatrix()`, `normMatrix()` y `aMd()`) sin edición (`mxEditHdr` solo columnas).
+  - **Zoom/paneo sin `sticky`:** `.mx-sc` pasa a `overflow: hidden` + `transform: translate(...) scale(...)` en `#mxSt` (`mxTf()`, `0.35×–2×`, pellizco 2 dedos en `#mxSc`, rueda en PC, zoom inicial `0.6×` en teléfono); quitado `position: sticky` de encabezados para que la columna de números se desplace junto con la tabla. Sin `box-shadow` ni `mask` nuevos. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **Siguiente etapa — Pruebas de rendimiento y pulido:** pruebas de rendimiento en PC/tablet tras `v1.3.4`, ajuste de la miniatura del Server (pendiente cuando el usuario lo indique) y actualización de icono `.ico` de PC cuando haya PNG nuevo.
+- **Siguiente etapa — Pruebas de rendimiento y pulido:** pruebas de rendimiento en PC/tablet/teléfono tras `v1.3.5`, ajuste de la miniatura del Server (pendiente cuando el usuario lo indique) y actualización de icono `.ico` de PC cuando haya PNG nuevo.
 - **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
 
 — Kai
