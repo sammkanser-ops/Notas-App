@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-R.5.html` (**`v1.3.5`** — 28-12-2026)
+- **Versión actual:** `index.html` / `index-R.6.html` (**`v1.3.6`** — 28-12-2026)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -77,12 +77,15 @@
   - **Ruteo por pasillos (`mxRoutePoints`):** padding `.mx-cell` ampliado a `8px 14px`; coordenadas desescaladas (`1 / mxZ`); cables entre columnas vecinas pasan por el pasillo vertical compartido, microservers de la misma casilla por el hueco central y el resto (misma columna, retroceso o salto) por el pasillo horizontal más cercano sin cruzar el interior de ningún servidor (119 casos verificados en Node).
   - **Filas delgadas solo con número:** `.mx-rh` reducido a `40px` (`36px` en móvil), muestra únicamente el índice automático `1..n` (también en `mkMatrix()`, `normMatrix()` y `aMd()`) sin edición (`mxEditHdr` solo columnas).
   - **Zoom/paneo sin `sticky`:** `.mx-sc` pasa a `overflow: hidden` + `transform: translate(...) scale(...)` en `#mxSt` (`mxTf()`, `0.35×–2×`, pellizco 2 dedos en `#mxSc`, rueda en PC, zoom inicial `0.6×` en teléfono); quitado `position: sticky` de encabezados para que la columna de números se desplace junto con la tabla. Sin `box-shadow` ni `mask` nuevos. — Kai
+- **`index-R.6` (`v1.3.6` — Fix cuadritos GPU Android en matriz + conectar con clics en nodos normales):**
+  - **Causa medida en traces (`Trace-20261228T113015.json.gz` y `Trace-20261228T113057.json.gz`):** `mxDraw()` llamaba a `mxTf()`, que activaba/desactivaba `willChange: transform` en `#mxSt` (+220 ms post-clic), provocando promoción/democión de tiles GPU en Android; además `syncTabHeights()` reescribía `--mtb`/`--tb` en `documentElement` sin cambios (repintado gigante `6960×6991`/`8550×8693` en `#wd`). Corregido eliminando `willChange` temporal en `mxTf()` (con caché `ST._tf` y `''` en identidad), cacheando `--mtb`/`--tb` en `syncTabHeights()` y aislando `#cv,#mxSc{contain:layout paint}`.
+  - **Conectar con clics en nodos normales (`#cv`):** con `#bc` activo, tocar una salida `.pt.out` la arma (`mapConnFrom` / `.pt.src`, sin abrir `#sv`), tocar una entrada `.pt.in` de otro nodo crea o quita el cable (`mapToggleLink`), y doble toque en cualquier puerto desconecta (`mapDisconnectPort`). Arrastrar `> 6 px` desde `.pt.out` y cortar trazando en vacío se mantienen intactos; se limpia `mapConnFrom` al apagar `#bc`, activar `#bs`, cambiar de mapa/proyecto o tocar `#mxSc`. Sin `box-shadow` ni `mask` nuevos. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **Siguiente etapa — Pruebas de rendimiento y pulido:** pruebas de rendimiento en PC/tablet/teléfono tras `v1.3.5`, ajuste de la miniatura del Server (pendiente cuando el usuario lo indique) y actualización de icono `.ico` de PC cuando haya PNG nuevo.
+- **Siguiente etapa — Confirmación en APK y pulido:** probar `v1.3.6` en tablet Android (confirmar que desaparecen los cuadritos al crear fila/server y probar conectar con clics en nodos normales), ajuste de miniatura del Server (cuando se indique) y actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde.
 - **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
 
 — Kai
