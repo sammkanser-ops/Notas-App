@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `index.html` / `index-R.7.html` (**`v1.3.7`** — 28-12-2026)
+- **Versión actual:** `index.html` / `index-R.8.html` (**`v1.3.8`** — 28-12-2026)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -82,12 +82,17 @@
   - **Conectar con clics en nodos normales (`#cv`):** con `#bc` activo, tocar una salida `.pt.out` la arma (`mapConnFrom` / `.pt.src`, sin abrir `#sv`), tocar una entrada `.pt.in` de otro nodo crea o quita el cable (`mapToggleLink`), y doble toque en cualquier puerto desconecta (`mapDisconnectPort`). Arrastrar `> 6 px` desde `.pt.out` y cortar trazando en vacío se mantienen intactos; se limpia `mapConnFrom` al apagar `#bc`, activar `#bs`, cambiar de mapa/proyecto o tocar `#mxSc`. Sin `box-shadow` ni `mask` nuevos. — Kai
 - **`index-R.7` (`v1.3.7` — Fix cables desplazados al cambiar de mapa en Macroproyecto; cierre de serie `index-R`):**
   - `mxSwitchMap()`, `mxDelRow()`, `mxDelCol()` y `#bd.onclick` reiniciaban `tx = ty = 0; z = 1;` sin llamar a `tf()` antes de `draw()`; cuando ambos mapas compartían el mismo `SCW/SCH`, `#wd.style.transform` quedaba pegado en el mapa anterior y `calib()` contaminaba `PO` usando `W()`. Ahora se llama a `tf()` antes de `draw()` en los 4 puntos y `calib()` mide los puertos respecto al rectángulo de su propia carpeta `.fd` (`scale = dr.width / fw(f)`, referencia `d` guardada en `FE`), quedando inmune a paneo/zoom/paneles y sin afectar `PO` si `#cv` está oculto. Sin `box-shadow` ni `mask` nuevos. — Kai
+- **`index-R.8` (`v1.3.8` — Optimización, limpieza, versionado `.knts` v2 y límites macro):**
+  - **Versionado `.knts`:** `KNTS_VER=2` con `isV2Proj()`/`kntsVerFor()` emitiendo `version: 2` solo en paquetes que contienen `matrix` o `macro` (archivo, links y respaldos); validación unificada `isKntsProj()` aceptando `1..KNTS_VER` y legacy `v:1` en `importarProyecto()`, `abrirArchivoUri()` y `#bnim`.
+  - **Límites diferenciados:** constantes `MAX_KNTS_READ` (`65 MB`), `MAX_PROJ_IMG`/`MAX_PROJ_BYTES` (`50`/`20 MB`) y `MAX_MACRO_IMG`/`MAX_MACRO_BYTES` (`150`/`45 MB`) aplicadas en `exportarProyecto()`/`importarProyecto()`; `fi.onchange` ampliado de `25 MB` a `MAX_KNTS_READ`.
+  - **Reutilización y limpieza:** helpers `mkProjPkg()` (unifica armado de paquete `.knts` en exportación y links), `b64uToU8()` delegando a `b64ToU8()`, `mxDelAxis()` unificando `mxDelRow()`/`mxDelCol()`; eliminados `mxAddBlock()` y `<input id="ci">` (y sus listeners) sin uso.
+  - **Fluidez en matriz:** `mxLines()` agrupa tramos `.mx-seg` (con `data-from`) en un `DocumentFragment`; `applyCol()` actualiza `--c` incrementalmente en `.mx-seg` y `.sv-pt.lk` (respetando color del último cable en *fan-in*) sin recalcular `mxLines()` ni `getBoundingClientRect()`. Sin `box-shadow` ni `mask` nuevos. — Kai
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **Serie `index-R` (`v1.3.0`–`v1.3.7`) cerrada:** el usuario recompilará el instalador de PC por su cuenta. Queda pendiente únicamente confirmación en tablet Android de `v1.3.6`/`v1.3.7`, ajuste de miniatura del Server (cuando se indique) y actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde.
-- **B.4 (opcional, etapa posterior):** botón «Abrir en app» desde la web en Android (`intent://` con fallback).
+- **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
+- **Pendientes opcionales:** recompilar instalador de PC con `v1.3.8` cuando se desee, ajuste de miniatura del Server (cuando se indique), actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
 
 — Kai
