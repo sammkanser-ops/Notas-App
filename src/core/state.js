@@ -1,14 +1,15 @@
 const _IS_DEV = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__;
-export const K = _IS_DEV ? 'notas_dev_u1' : 'notas_v1';
-export const ROOT = _IS_DEV ? 'Notas_DEV_U1' : 'Notas';
-export const IDB_NAME = _IS_DEV ? 'notas_dev_u1_db' : 'notas_db_v1';
-export const SYNC_CH = _IS_DEV ? 'notas_dev_u1_sync' : 'notas_v1_sync';
+export const DEV_VER = 'U.2';
+export const K = _IS_DEV ? 'notas_dev_u2' : 'notas_v1';
+export const ROOT = _IS_DEV ? 'Notas_DEV_U2' : 'Notas';
+export const IDB_NAME = _IS_DEV ? 'notas_dev_u2_db' : 'notas_db_v1';
+export const SYNC_CH = _IS_DEV ? 'notas_dev_u2_sync' : 'notas_v1_sync';
 export const IMG = 'imagenes';
-const PROD_APP_VER = '1.5.2';
-export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-U.1' : PROD_APP_VER;
+const PROD_APP_VER = '1.6.0';
+export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-' + DEV_VER : PROD_APP_VER;
 export const PATCH = [
-  'Reducción drástica de memoria en PC y tablet: el seguimiento de archivos guardados ahora usa una huella compacta en vez de retener copias completas en RAM.',
-  'Compactación web mucho más rápida: eliminada la doble serialización JSON antes de guardar en IndexedDB.',
+  'Almacenamiento por partes para Macroproyectos (Fase D.1): editar un mapa o trazo ahora guarda solo la parte modificada en vez de reescribir el Macroproyecto entero, reduciendo tiempos de guardado y escritura en disco/navegador.',
+  'Migración automática segura: los archivos legados se conservan intactos como .legacy.json (nunca se borran) y la base web IndexedDB sube a v3 de forma aditiva.',
 ];
 
 export const KNTS_VER = 2;
@@ -76,7 +77,9 @@ export const S = {
   fsAll: true,
   fsNeedFix: false,
   fsDirty: new Set(),
+  fsDirtyParts: new Map(),
   lastF: new Map(),
+  lastParts: new Map(),
   fsBad: new Set(),
   fsImgGcBlocked: false,
   wt0: 0,
@@ -86,6 +89,7 @@ export const S = {
   webReady: false,
   wbDirty: false,
   wbDirtyPids: new Set(),
+  wbDirtyParts: new Map(),
   wbDeletedPids: new Set(),
   wbMetaDirty: false,
   wbAll: false,

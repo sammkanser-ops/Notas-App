@@ -222,6 +222,9 @@ export function decFolders(F) {
 export const encProject = p => {
   if (!p || typeof p !== 'object') return p;
   const o = Object.assign({}, p, { folders: encFolders(p.folders) });
+  delete o._parted;
+  delete o._imgRefs;
+  delete o._unloadedMaps;
   if (Array.isArray(p.maps)) o.maps = p.maps.map(mp => (mp && typeof mp === 'object' ? Object.assign({}, mp, { folders: encFolders(mp.folders) }) : mp));
   if (p.matrix && Array.isArray(p.matrix.blocks)) {
     o.matrix = Object.assign({}, p.matrix, {

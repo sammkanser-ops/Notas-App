@@ -2,13 +2,13 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.5.2`** modular Vite — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.6.0`** modular Vite — Fase D.1 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
-- **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd run build:dev` (genera `index-DEV-U.1.html` aislado sin tocar PROD), `npm.cmd test` (Vitest + jsdom).
-- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `contexto-actual.md`, `historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `1 Merit Carpeta/`, `3 Giselle Carpeta/`, `2 Kai Carpeta/hoja-de-ruta-arquitectura.md` y `2 Kai Carpeta/idea-mega-proyecto.md`.
+- **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd run build:dev` (genera `index dev-<Letra>/index-DEV-<Letra>.<n>.html` según `DEV_VER` en `src/core/state.js` sin tocar PROD), `npm.cmd test` (Vitest + jsdom).
+- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `contexto-actual.md`, `historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `index dev-*/`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `1 Merit Carpeta/`, `3 Giselle Carpeta/`, `2 Kai Carpeta/hoja-de-ruta-arquitectura.md` y `2 Kai Carpeta/idea-mega-proyecto.md`.
 
 ---
 
@@ -124,20 +124,26 @@
 - **`Fase A` en `index-DEV-U.1.html` (Perfil «Universitario Real» y presupuestos gama baja, sin cambios en PROD `v1.5.2`):**
   - Añadido generador calibrado `genUniMacroProject()` (`src/dev/bench.js`, 100 % *tree-shaken* en PROD) con variante completa **10 Servers × 40 nodos conectados (~440 cables, ~70k trazos repartidos en 90 lienzos de 300–2 200 trazos ~7 pts/trazo, 50 imágenes JPEG sintéticas ~120 KB c/u)** y variante ágil móvil **×5**.
   - Añadido runner de 6 métricas (`runUniProfileScenario`) + selector de etiqueta (`1×`, `CPU 4×`, `CPU 6×`, `Dispositivo real`) en `#devP`: (1) apertura `openP()` a primer render, (2) 5 saltos entre mapas (`mxSwitchMap`), (3) edición de 1 palabra + guardado (`ms` + `%` reescrito), (4) `.knts` con imágenes (`empacar`/`desempacar`, overhead base64), (5) memoria (`JS Heap` o cota inferior JSON) con `[OK]`/`[ALERTA]` contra **150 MB (Redmi A7)** y **400 MB (PC 2016)**, y (6) pan/zoom con 40 nodos + 40 cables (`p95`, peor frame, `>33 ms`). `contexto-actual.md` e `historial-rendimiento.md` devueltos a la raíz (`24/24` tests Vitest en verde). — Kai
+- **`v1.6.0` (Fase `D.1` — Capa de partes, migración `.legacy.json` y guardado por parte sucia para Macroproyectos):**
+  - **Nuevo módulo `src/storage/parts.js`:** partición de `type: 'macro'` en `manifest.json` (con `mapsMeta`, `drawMeta`, `imgRefs`, `partHashes`, `schema: 2`), `matrix.json`, `map.<id>.json` (cabeceras `draw` sin `strokes`) y `draw.<fid>.json` reutilizando `encStroke`/`decStroke` (`journal.js`); extractor incremental `extractDirtyParts()` que omite lienzos `draw` intactos en `O(1)` (`drawFastSig`) incluso si un llamador legado invoca `save(pid)` sin `partKey`; helper `shouldPartNormal()` listo para proyectos normales `> 512 KB` a futuro.
+  - **FS (`src/storage/fs.js` + `C:\notas-app-pc\main.js`):** `fs:readdir` en Electron ahora reporta `type: 'directory' | 'file'`; `fsLoad()` distingue subcarpetas `proyectos/<id>/`, ignora `*.legacy.json` sin borrarlos jamás, aplica `quarantineConflict` también dentro de `proyectos/<id>/` y recupera `proyectos/<id>/journal.ndjson` compactando solo las partes `draw:<fid>` tocadas; `fsFlush()` migra perezosamente a partes, verifica `manifest.json` y renombra el archivo único viejo a `<id>.legacy.json` (**0 `deleteFile`**), escribe solo partes sucias con `.bak` y `fsWriteAtomic` por parte, mueve partes eliminadas a `Notas/papelera/<id>/` y protege el GC de imágenes con `manifest.imgRefs`.
+  - **Web (`src/storage/web.js`, IndexedDB `v2 → v3`):** actualización aditiva creando `parts` y `parts_bak` (`keyPath: ['pid', 'partKey']`) + `onversionchange`/`onblocked`; `projects` almacena solo `manifest` en Macros partidos conservando la copia legada en `projects_bak` al migrar; `save(pid, partKey)` propagado en `sheets.js`, `saveStrokeOp()` y `bench.js`; `codec.js` limpia `_parted`/`_imgRefs` al empacar `.knts` (`26/26` tests Vitest en verde). — Kai
 
-### Cómo correr `index-DEV-U.1.html` sin tocar datos reales ni publicar DEV
+### Cómo correr `index dev-U/index-DEV-U.2.html` sin tocar datos reales ni publicar DEV
+
+*(Regla DEV: subir `DEV_VER` en `src/core/state.js` en cada compilación DEV nueva dentro de `index dev-<Letra>/`; al cerrar la versión final, vaciar esa carpeta y pasar a la siguiente letra.)*
 
 | Plataforma | Cómo ejecutar el benchmark | Cómo volver a PROD (obligatorio antes de empaquetar) |
 |---|---|---|
-| **Web (PC / móvil)** | Abrir `index-DEV-U.1.html` directo en el navegador (usa `notas_dev_u1_db` y `notas_dev_u1_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
-| **PC (Electron)** | Copiar `index-DEV-U.1.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U1\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
-| **Tablet (Android APK)** | Copiar `index-DEV-U.1.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
+| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.2.html` directo en el navegador (usa `notas_dev_u2_db` y `notas_dev_u2_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
+| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.2.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U2\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
+| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.2.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
 - **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
-- **Pendientes próximos:** re-medir `T.6` (`v1.5.2`) en Web/Firefox y tablet/PC con `index-DEV-U.1.html` si se desea confirmar la caída de RAM y compactación, `git push` de `v1.5.2` tras confirmación del usuario, pantalla de carga inicial (pendiente de diseño del usuario), icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
+- **Pendientes próximos:** revisión de **Merit** sobre **Fase D.1 (`v1.6.0`)** + mediciones en `index-DEV-U.1.html` (editar 1 palabra `< 20 ms` Electron / `< 100 ms` Firefox, `< 5 %` bytes), `git push` de `D.1` tras aprobación de Merit y usuario, luego **D.2** (carga perezosa *lazy* + `webLoad()` solo manifiestos `< 1.5 s`) y **D.3** (caché LRU `MAX_MAPS_MEM`/`MAX_DRAWS_MEM`), seguido de **Fase E** (`.knts` binario/ZIP sin base64), pantalla de carga inicial y **B.4** («Abrir en app» en Android).
 
 — Kai

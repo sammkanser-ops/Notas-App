@@ -1,7 +1,7 @@
 // Pure DEV-only Storage Benchmark UI & Load Generators (index-DEV-U.1.html)
 // Zero top-level side effects; 100% eliminated from PROD builds when __DEV_BUILD__ === false.
 
-import { APP_VER, DEF_PEN, DEF_TAG, IDB_NAME, IMG, K, ROOT, S, SYNC_CH, TH0, getFS } from '../core/state.js';
+import { APP_VER, DEF_PEN, DEF_TAG, DEV_VER, IDB_NAME, IMG, K, ROOT, S, SYNC_CH, TH0, getFS } from '../core/state.js';
 import { aviso, copiarTexto } from '../core/dom.js';
 import { mkMacro, mkMap, mkMatrix, norm } from '../core/model.js';
 import { buildJournalEntry } from '../storage/journal.js';
@@ -1052,7 +1052,7 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const prevC = mPreEdit.lastCompact;
   const prevCnt = mPreEdit.compactCount;
   const tEdit0 = performance.now();
-  save(mac.id);
+  save(mac.id, 'map:' + activeMp.id);
   if (fs && S.FSOK) await fsFlush(false);
   else await webFlush(false);
   const editWallMs = performance.now() - tEdit0;
@@ -1301,11 +1301,21 @@ async function purgeAllDevData() {
     fsAbruptStopForTest();
     S.db = { tags: [], projects: [] };
     S.cur = null;
-    for (const sub of ['proyectos', 'conflictos', 'respaldos', IMG]) {
+    for (const sub of ['proyectos', 'conflictos', 'respaldos', 'papelera', IMG]) {
       try {
         const list = (await fs.readdir({ path: ROOT + '/' + sub, directory: S.DIR })).files || [];
         for (const item of list) {
           const nm = typeof item === 'string' ? item : item.name;
+          const isDir = typeof item === 'object' && item && item.type === 'directory';
+          if (isDir || (!/\./.test(nm) && (sub === 'proyectos' || sub === 'papelera'))) {
+            try {
+              const subList = (await fs.readdir({ path: ROOT + '/' + sub + '/' + nm, directory: S.DIR })).files || [];
+              for (const subIt of subList) {
+                const snm = typeof subIt === 'string' ? subIt : subIt.name;
+                try { await fs.deleteFile({ path: ROOT + '/' + sub + '/' + nm + '/' + snm, directory: S.DIR }); } catch (_) {}
+              }
+            } catch (_) {}
+          }
           try { await fs.deleteFile({ path: ROOT + '/' + sub + '/' + nm, directory: S.DIR }); } catch (_) {}
         }
       } catch (_) {}
@@ -1498,7 +1508,7 @@ export function initDevBench() {
   const btn = document.createElement('button');
   btn.id = 'devBtn';
   btn.type = 'button';
-  btn.textContent = 'DEV U.1 · NO USAR CON DATOS REALES';
+  btn.textContent = `DEV ${DEV_VER} · NO USAR CON DATOS REALES`;
 
   const panel = document.createElement('div');
   panel.id = 'devP';

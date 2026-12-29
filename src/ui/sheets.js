@@ -253,7 +253,8 @@ function mkSheet(f) {
       f.text = em ? '' : t.replace(/\n$/, '');
       if (em) { delete f.html; if (ed.innerHTML === '<br>') ed.innerHTML = ''; }
       else f.html = cleanHtml(ed.innerHTML);
-      save();
+      const pk = isMic ? 'matrix' : (S.cur && S.cur.type === 'macro' && S.cur.activeMapId ? 'map:' + S.cur.activeMapId : undefined);
+      save(S.cur && S.cur.id, pk);
       clearTxtCache(f.id);
       tileDirtyFolder(f);
       ovSched();
@@ -298,7 +299,8 @@ function mkSheet(f) {
       const tt = $('#mxG') && $('#mxG').querySelector('.mx-b[data-bid="' + S.MX.openMicro.id + '"] .sv-tt');
       if (tt) tt.textContent = f.name || 'Microserver';
     }
-    save();
+    const pk = isMic ? 'matrix' : (S.cur && S.cur.type === 'macro' && S.cur.activeMapId ? 'map:' + S.cur.activeMapId : undefined);
+    save(S.cur && S.cur.id, pk);
     clearTxtCache(f.id);
     tileDirtyFolder(f);
     ovSched();

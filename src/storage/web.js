@@ -3,9 +3,17 @@ import { aviso, esc, uid } from '../core/dom.js';
 import { normRec, normTh } from '../core/color.js';
 import { norm } from '../core/model.js';
 import { applyJournalEntries, buildJournalEntry } from './journal.js';
+import {
+  PARTS_SCHEMA,
+  assembleProjectFromParts,
+  buildPartStateFromLoaded,
+  extractDirtyParts,
+  shouldPartProject,
+  splitProjectToParts,
+} from './parts.js';
 import { devRecBoot, devRecCompact, devRecJournal } from '../dev/metrics.js';
 
-const IDB_VER = 2;
+const IDB_VER = 3;
 const EMERG_KEY = K + '_jnl_emerg';
 const EMERG_MAX = 2 * 1024 * 1024;
 
@@ -18,6 +26,8 @@ let jnlLocalSeq = 0;
 let legacyCleanPending = false;
 const projRevs = new Map();
 const lastBakAt = new Map();
+const lastPartBakAt = new Map();
+const webPartStates = new Map();
 const knownPids = new Set();
 const wbJnlCount = new Map();
 const wbJnlMem = [];
@@ -25,8 +35,9 @@ const inFlightPids = new Set();
 const activeConflictModals = new Set();
 
 export const getWebProjRev = pid => projRevs.get(pid) || 0;
+export const getWebPartState = pid => webPartStates.get(pid) || null;
 export const getTabId = () => TAB_ID;
-export const webHasPendingWork = () => !!(S.wbDirty || S.wbDirtyPids.size || S.wbDeletedPids.size || S.wbMetaDirty || wbJnlMem.length);
+export const webHasPendingWork = () => !!(S.wbDirty || S.wbDirtyPids.size || S.wbDirtyParts.size || S.wbDeletedPids.size || S.wbMetaDirty || wbJnlMem.length);
 
 export function devGetWebMemStats() {
   if (!(typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__)) return { count: 0, bytes: 0 };
@@ -53,6 +64,8 @@ export function webAbruptStopForTest() {
   legacyCleanPending = false;
   projRevs.clear();
   lastBakAt.clear();
+  lastPartBakAt.clear();
+  webPartStates.clear();
   knownPids.clear();
   wbJnlCount.clear();
   wbJnlMem.length = 0;
@@ -60,6 +73,7 @@ export function webAbruptStopForTest() {
   activeConflictModals.clear();
   S.wbDirty = false;
   S.wbDirtyPids.clear();
+  S.wbDirtyParts.clear();
   S.wbDeletedPids.clear();
   S.wbMetaDirty = false;
   S.wbAll = false;
@@ -113,8 +127,27 @@ function idbOpen() {
         const js = db.createObjectStore('journal', { keyPath: 'seq', autoIncrement: true });
         js.createIndex('pid', 'pid', { unique: false });
       }
+      if (!db.objectStoreNames.contains('parts')) {
+        const ps = db.createObjectStore('parts', { keyPath: ['pid', 'partKey'] });
+        ps.createIndex('pid', 'pid', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('parts_bak')) {
+        const pb = db.createObjectStore('parts_bak', { keyPath: ['pid', 'partKey'] });
+        pb.createIndex('pid', 'pid', { unique: false });
+      }
     };
-    r.onsuccess = () => res(r.result);
+    r.onblocked = () => {
+      aviso('Cierra otras pestañas antiguas de Notas para completar la actualización de almacenamiento.');
+    };
+    r.onsuccess = () => {
+      const db = r.result;
+      db.onversionchange = () => {
+        try { db.close(); } catch (_) {}
+        if (idbDb === db) { idbDb = null; idbOk = false; }
+        aviso('Se abrió una versión nueva en otra pestaña; recarga esta pestaña para sincronizar.');
+      };
+      res(db);
+    };
     r.onerror = () => rej(r.error || new Error('idb open'));
   });
 }
@@ -144,13 +177,59 @@ async function idbGetAll(store) {
   return reqP(tx.objectStore(store).getAll());
 }
 
+async function idbGetByPid(store, pid) {
+  if (!idbDb || !idbDb.objectStoreNames.contains(store)) return [];
+  const tx = idbDb.transaction(store, 'readonly');
+  const st = tx.objectStore(store);
+  if (typeof st.index === 'function') {
+    const idx = st.index('pid');
+    if (typeof idx.getAll === 'function') return reqP(idx.getAll(pid));
+  }
+  const all = await reqP(st.getAll());
+  return (all || []).filter(r => r && r.pid === pid);
+}
+
+async function hydratePartedFromIdb(rec, preloadedParts = null, preloadedBaks = null, bakFallbackRec = null) {
+  const man = rec && rec.data;
+  if (!man || typeof man !== 'object') return null;
+  if (!(man._parted && man.schema === PARTS_SCHEMA)) {
+    const n = norm({ tags: S.db.tags, projects: [cloneObj(man)] }).projects[0];
+    return n ? { project: n, partState: null } : null;
+  }
+  const partsList = preloadedParts || await idbGetByPid('parts', rec.id);
+  const baksList = preloadedBaks || await idbGetByPid('parts_bak', rec.id);
+  const partsMap = new Map();
+  for (const pr of (partsList || [])) {
+    if (pr && pr.partKey && pr.data && typeof pr.data === 'object') partsMap.set(pr.partKey, pr.data);
+  }
+  for (const br of (baksList || [])) {
+    if (br && br.partKey && !partsMap.has(br.partKey) && br.data && typeof br.data === 'object') {
+      partsMap.set(br.partKey, br.data);
+    }
+  }
+  const assembled = assembleProjectFromParts(man, partsMap);
+  if (assembled) {
+    return {
+      project: assembled,
+      partState: buildPartStateFromLoaded(man, null, partsMap, assembled),
+    };
+  }
+  if (bakFallbackRec && bakFallbackRec.data) {
+    const fb = norm({ tags: S.db.tags, projects: [cloneObj(bakFallbackRec.data)] }).projects[0];
+    return fb ? { project: fb, partState: null } : null;
+  }
+  return null;
+}
+
 async function purgeBackupsForQuota() {
   if (!idbDb) return;
   try {
     const stores = ['projects_bak'];
+    if (idbDb.objectStoreNames.contains('parts_bak')) stores.push('parts_bak');
     if (idbDb.objectStoreNames.contains('kv')) stores.push('kv');
     const tx = idbDb.transaction(stores, 'readwrite');
     tx.objectStore('projects_bak').clear();
+    if (stores.includes('parts_bak')) tx.objectStore('parts_bak').clear();
     if (stores.includes('kv')) {
       const kv = tx.objectStore('kv');
       const migReq = kv.get('migrated_v2');
@@ -196,12 +275,15 @@ async function reloadProjectFromIdb(pid) {
   if (!idbDb || !idbOk) return false;
   const rec = await idbGet('projects', pid);
   if (!rec || !rec.data) return false;
-  const normD = norm({ tags: S.db.tags, projects: [cloneObj(rec.data)] });
-  const freshP = normD.projects[0];
+  const hyd = await hydratePartedFromIdb(rec);
+  const freshP = hyd && hyd.project;
   if (!freshP) return false;
+  if (hyd.partState) webPartStates.set(pid, hyd.partState);
+  else webPartStates.delete(pid);
   projRevs.set(pid, rec.rev || 1);
   S.wbPausedPids.delete(pid);
   S.wbDirtyPids.delete(pid);
+  S.wbDirtyParts.delete(pid);
   wbJnlCount.delete(pid);
   for (let i = wbJnlMem.length - 1; i >= 0; i--) if (wbJnlMem[i].pid === pid) wbJnlMem.splice(i, 1);
 
@@ -223,6 +305,7 @@ async function saveConflictAsCopy(pid) {
   if (!localP) return;
   const copyP = cloneObj(localP);
   copyP.id = uid();
+  delete copyP._parted;
   copyP.name = String(localP.name || 'Proyecto') + ' (copia)';
 
   // Restore remote version into original pid slot so we stay synced
@@ -230,17 +313,21 @@ async function saveConflictAsCopy(pid) {
     try {
       const rec = await idbGet('projects', pid);
       if (rec && rec.data) {
-        const fresh = norm({ tags: S.db.tags, projects: [cloneObj(rec.data)] }).projects[0];
+        const hyd = await hydratePartedFromIdb(rec);
+        const fresh = hyd && hyd.project;
         if (fresh) {
           const idx = S.db.projects.findIndex(p => p.id === pid);
           if (idx >= 0) S.db.projects[idx] = fresh;
           projRevs.set(pid, rec.rev || 1);
+          if (hyd.partState) webPartStates.set(pid, hyd.partState);
+          else webPartStates.delete(pid);
         }
       }
     } catch (_) {}
   }
   S.wbPausedPids.delete(pid);
   S.wbDirtyPids.delete(pid);
+  S.wbDirtyParts.delete(pid);
   wbJnlCount.delete(pid);
   for (let i = wbJnlMem.length - 1; i >= 0; i--) if (wbJnlMem[i].pid === pid) wbJnlMem.splice(i, 1);
 
@@ -364,7 +451,179 @@ async function migrateV1IfNeeded(ls, lsHas, lsTs) {
   return true;
 }
 
-async function saveProjectTx(p, clearJournalOnly = false) {
+async function savePartedProjectTx(p, clearJournalOnly = false, explicitKeys = null) {
+  const _tStart = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+  let _mainMs = 0;
+  const expectedRev = projRevs.get(p.id) || 0;
+  const snapOpIds = clearJournalOnly
+    ? null
+    : new Set(wbJnlMem.filter(e => e && e.pid === p.id && e.opId).map(e => e.opId));
+
+  const prevState = webPartStates.get(p.id);
+  let manifest, manifestJson, partsToWrite, partJsons, removedKeys, nextState, isMigration = false;
+  if (!prevState) {
+    isMigration = true;
+    const split = splitProjectToParts(p);
+    manifest = split.manifest;
+    manifestJson = split.manifestJson;
+    partsToWrite = split.parts;
+    partJsons = split.partJsons;
+    removedKeys = [];
+    nextState = {
+      manifestHash: split.manifestHash,
+      partHashes: split.partHashes,
+      drawMeta: split.drawMeta,
+      drawSigs: split.drawSigs,
+    };
+  } else {
+    const diff = extractDirtyParts(p, prevState, explicitKeys);
+    manifest = diff.manifest;
+    manifestJson = diff.manifestJson;
+    partsToWrite = diff.dirtyParts;
+    partJsons = diff.dirtyJsons;
+    removedKeys = diff.removedKeys;
+    nextState = diff.nextState;
+    if (!partsToWrite.size && !removedKeys.length && !diff.manifestDirty && !clearJournalOnly && !(snapOpIds && snapOpIds.size)) {
+      return true;
+    }
+  }
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _mainMs += performance.now() - _tStart;
+
+  const now = Date.now();
+  let conflict = false;
+  let nextRev = expectedRev + 1;
+  let bytesWritten = manifestJson.length;
+  for (const j of partJsons.values()) bytesWritten += j.length;
+
+  const hasPartsStores = idbDb && idbDb.objectStoreNames.contains('parts') && idbDb.objectStoreNames.contains('parts_bak');
+  if (!hasPartsStores) return false;
+
+  await runWithQuotaRetry(() => new Promise((res, rej) => {
+    let tx;
+    try {
+      tx = idbDb.transaction(['projects', 'projects_bak', 'parts', 'parts_bak', 'journal'], 'readwrite');
+    } catch (e) { rej(e); return; }
+    const ps = tx.objectStore('projects');
+    const pbs = tx.objectStore('projects_bak');
+    const pts = tx.objectStore('parts');
+    const pbts = tx.objectStore('parts_bak');
+    const js = tx.objectStore('journal');
+
+    const gr = ps.get(p.id);
+    gr.onsuccess = () => {
+      const stored = gr.result;
+      if (stored && typeof stored.rev === 'number' && stored.rev !== expectedRev) {
+        conflict = true;
+        return;
+      }
+      nextRev = ((stored && stored.rev) || 0) + 1;
+      manifest.rev = nextRev;
+
+      const _tp0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+      // Preserve full legacy project in projects_bak on first migration (0 data loss)
+      if (isMigration && stored && stored.data && !stored.data._parted) {
+        pbs.put({ id: p.id, rev: stored.rev, backedAt: now, data: stored.data });
+        lastBakAt.set(p.id, now);
+      }
+      for (const [pk, partObj] of partsToWrite) {
+        const bakKey = p.id + '|' + pk;
+        if (!isMigration && !clearJournalOnly && now - (lastPartBakAt.get(bakKey) || 0) > 6e4) {
+          const prevReq = pts.get([p.id, pk]);
+          prevReq.onsuccess = () => {
+            const oldRec = prevReq.result;
+            if (oldRec && oldRec.data) {
+              pbts.put({ pid: p.id, partKey: pk, rev: oldRec.rev || 1, backedAt: now, data: oldRec.data });
+              lastPartBakAt.set(bakKey, now);
+            }
+          };
+        }
+        pts.put({ pid: p.id, partKey: pk, rev: nextRev, ts: now, data: partObj });
+      }
+      for (const rmKey of removedKeys) {
+        pts.delete([p.id, rmKey]);
+      }
+      ps.put({ id: p.id, rev: nextRev, updatedAt: now, tabId: TAB_ID, data: manifest });
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _mainMs += performance.now() - _tp0;
+
+      const idx = js.index('pid');
+      if (typeof idx.openCursor === 'function') {
+        const curReq = idx.openCursor(p.id);
+        curReq.onsuccess = () => {
+          const cursor = curReq.result;
+          if (!cursor) return;
+          const val = cursor.value;
+          if (!snapOpIds || !val || !val.opId || snapOpIds.has(val.opId)) {
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+      } else {
+        const idxReq = idx.getAllKeys(p.id);
+        idxReq.onsuccess = () => {
+          for (const k of (idxReq.result || [])) js.delete(k);
+        };
+      }
+    };
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error || new Error('idb parted write'));
+    tx.onabort = () => rej(tx.error || new Error('idb parted abort'));
+  }));
+
+  if (conflict) {
+    showTabConflictModal(p.id);
+    return false;
+  }
+  p._parted = true;
+  p._imgRefs = manifest.imgRefs;
+  projRevs.set(p.id, nextRev);
+  webPartStates.set(p.id, nextState);
+  knownPids.add(p.id);
+  for (let i = wbJnlMem.length - 1; i >= 0; i--) {
+    const e = wbJnlMem[i];
+    if (e.pid === p.id && (!snapOpIds || !e.opId || snapOpIds.has(e.opId))) wbJnlMem.splice(i, 1);
+  }
+  const remCnt = wbJnlMem.reduce((n, e) => n + (e.pid === p.id ? 1 : 0), 0);
+  if (remCnt > 0) {
+    wbJnlCount.set(p.id, remCnt);
+    if (!wbJnlT) {
+      wbJnlT = setTimeout(() => {
+        wbJnlT = 0;
+        S.wbDirtyPids.add(p.id);
+        S.wbDirty = true;
+        webFlush(false);
+      }, 3000);
+    }
+  } else {
+    wbJnlCount.delete(p.id);
+  }
+  if (bc) {
+    try { bc.postMessage({ type: 'proj_saved', tabId: TAB_ID, pid: p.id, rev: nextRev }); } catch (_) {}
+  }
+  if (legacyCleanPending) {
+    legacyCleanPending = false;
+    try {
+      const tx = idbDb.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete('main');
+      tx.objectStore('kv').delete('prev');
+    } catch (_) {}
+  }
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ && !clearJournalOnly) {
+    const tot = performance.now() - _tStart;
+    devRecCompact({
+      backend: 'Web IDB-parts',
+      pid: p.id,
+      mainMs: _mainMs,
+      ioMs: Math.max(0, tot - _mainMs),
+      bytes: bytesWritten,
+    });
+  }
+  return true;
+}
+
+async function saveProjectTx(p, clearJournalOnly = false, explicitKeys = null) {
+  if (shouldPartProject(p) && idbDb && idbDb.objectStoreNames.contains('parts')) {
+    return savePartedProjectTx(p, clearJournalOnly, explicitKeys);
+  }
   const _tStart = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
   let _mainMs = 0;
   const expectedRev = projRevs.get(p.id) || 0;
@@ -477,19 +736,30 @@ async function saveProjectTx(p, clearJournalOnly = false) {
 
 async function deleteProjectTx(pid) {
   await runWithQuotaRetry(async () => {
-    const tx = idbDb.transaction(['projects', 'projects_bak', 'journal'], 'readwrite');
+    const stores = ['projects', 'projects_bak', 'journal'];
+    if (idbDb.objectStoreNames.contains('parts')) stores.push('parts');
+    if (idbDb.objectStoreNames.contains('parts_bak')) stores.push('parts_bak');
+    const tx = idbDb.transaction(stores, 'readwrite');
     tx.objectStore('projects').delete(pid);
     tx.objectStore('projects_bak').delete(pid);
-    const js = tx.objectStore('journal');
-    const idxReq = js.index('pid').getAllKeys(pid);
-    idxReq.onsuccess = () => {
-      for (const k of (idxReq.result || [])) js.delete(k);
+    const delByPid = stName => {
+      if (!stores.includes(stName)) return;
+      const st = tx.objectStore(stName);
+      const idxReq = st.index('pid').getAllKeys(pid);
+      idxReq.onsuccess = () => {
+        for (const k of (idxReq.result || [])) st.delete(k);
+      };
     };
+    delByPid('journal');
+    delByPid('parts');
+    delByPid('parts_bak');
     await txDone(tx);
   });
   projRevs.delete(pid);
+  webPartStates.delete(pid);
   knownPids.delete(pid);
   wbJnlCount.delete(pid);
+  S.wbDirtyParts.delete(pid);
   for (let i = wbJnlMem.length - 1; i >= 0; i--) if (wbJnlMem[i].pid === pid) wbJnlMem.splice(i, 1);
 }
 
@@ -541,10 +811,13 @@ export async function webLoad() {
   let _ioMs = 0, _jnlMs = 0, _normMs = 0;
   projRevs.clear();
   lastBakAt.clear();
+  lastPartBakAt.clear();
+  webPartStates.clear();
   knownPids.clear();
   wbJnlCount.clear();
   wbJnlMem.length = 0;
   S.wbDirtyPids.clear();
+  S.wbDirtyParts.clear();
   S.wbDeletedPids.clear();
   S.wbPausedPids.clear();
   S.wbMetaDirty = false;
@@ -568,17 +841,45 @@ export async function webLoad() {
     metaRev = mRec.rev || 1;
     const pRecs = (await idbGetAll('projects')) || [];
     const bakRecs = (await idbGetAll('projects_bak')) || [];
+    const hasPartedAny = pRecs.some(r => r && r.data && r.data._parted && r.data.schema === PARTS_SCHEMA);
+    const allParts = hasPartedAny && idbDb.objectStoreNames.contains('parts') ? ((await idbGetAll('parts')) || []) : [];
+    const allPartsBak = hasPartedAny && idbDb.objectStoreNames.contains('parts_bak') ? ((await idbGetAll('parts_bak')) || []) : [];
     if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tIo0;
     const bakMap = new Map(bakRecs.map(b => [b.id, b]));
+    const partsByPid = new Map();
+    const partsBakByPid = new Map();
+    for (const pr of allParts) {
+      if (!pr || !pr.pid) continue;
+      let arr = partsByPid.get(pr.pid);
+      if (!arr) partsByPid.set(pr.pid, (arr = []));
+      arr.push(pr);
+    }
+    for (const br of allPartsBak) {
+      if (!br || !br.pid) continue;
+      let arr = partsBakByPid.get(br.pid);
+      if (!arr) partsBakByPid.set(br.pid, (arr = []));
+      arr.push(br);
+    }
 
     const pMap = new Map();
     const storedMeta = new Map();
     for (const r of pRecs) {
       if (r && r.id && r.data && typeof r.data === 'object') {
-        pMap.set(r.id, r.data);
-        const rv = r.rev || 1;
-        projRevs.set(r.id, rv);
-        storedMeta.set(r.id, { rev: rv, updatedAt: r.updatedAt || 0 });
+        if (r.data._parted && r.data.schema === PARTS_SCHEMA) {
+          const hyd = await hydratePartedFromIdb(r, partsByPid.get(r.id) || [], partsBakByPid.get(r.id) || [], bakMap.get(r.id));
+          if (hyd && hyd.project) {
+            pMap.set(r.id, hyd.project);
+            if (hyd.partState) webPartStates.set(r.id, hyd.partState);
+            const rv = r.rev || 1;
+            projRevs.set(r.id, rv);
+            storedMeta.set(r.id, { rev: rv, updatedAt: r.updatedAt || 0 });
+          }
+        } else {
+          pMap.set(r.id, r.data);
+          const rv = r.rev || 1;
+          projRevs.set(r.id, rv);
+          storedMeta.set(r.id, { rev: rv, updatedAt: r.updatedAt || 0 });
+        }
       } else if (r && r.id && bakMap.has(r.id)) {
         const bk = bakMap.get(r.id);
         pMap.set(r.id, bk.data);
@@ -637,8 +938,14 @@ export async function webLoad() {
       arr.push(e);
     }
     const _tJr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+    const touchedPartsByPid = new Map();
     for (const [pid, entries] of byPid) {
-      if (applyJournalEntries(pMap.get(pid), entries) > 0) touchedPids.add(pid);
+      if (applyJournalEntries(pMap.get(pid), entries) > 0) {
+        touchedPids.add(pid);
+        const set = new Set();
+        for (const e of entries) if (e && e.fid) set.add('draw:' + e.fid);
+        if (set.size) touchedPartsByPid.set(pid, set);
+      }
     }
     if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _jnlMs = performance.now() - _tJr;
 
@@ -668,7 +975,7 @@ export async function webLoad() {
     if (touchedPids.size || idbJnls.length || emerg) {
       for (const p of outDb.projects) {
         if (touchedPids.has(p.id)) {
-          try { await saveProjectTx(p, true); } catch (_) {}
+          try { await saveProjectTx(p, true, touchedPartsByPid.get(p.id) || null); } catch (_) {}
         }
       }
       if (idbJnls.length) {
@@ -685,7 +992,7 @@ export async function webLoad() {
     if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
       const tot = performance.now() - _t0;
       devRecBoot({
-        backend: 'Web (IndexedDB v2)',
+        backend: 'Web (IndexedDB v3)',
         projects: outDb.projects.length,
         totalMs: tot,
         ioReadMs: _ioMs,
@@ -768,6 +1075,9 @@ function collectPendingWebDirty(syncOnly) {
     }
     if (JSON.stringify(buildMetaPayload(S.db)) !== lastMetaJson) S.wbMetaDirty = true;
   }
+  for (const [pid, set] of S.wbDirtyParts) {
+    if (set && set.size) S.wbDirtyPids.add(pid);
+  }
   if (syncOnly || !S.cur) {
     for (const [pid, cnt] of wbJnlCount) if (cnt > 0) S.wbDirtyPids.add(pid);
   }
@@ -813,19 +1123,34 @@ export function webFlush(syncOnly) {
 
         if (idbOk && idbDb) {
           const projsToSave = pidsToSave.map(id => S.db.projects.find(p => p.id === id)).filter(Boolean);
-          pidsToSave.forEach(id => { S.wbDirtyPids.delete(id); inFlightPids.add(id); });
+          const partKeysSnap = new Map();
+          pidsToSave.forEach(id => {
+            S.wbDirtyPids.delete(id);
+            const pk = S.wbDirtyParts.get(id);
+            if (pk && pk.size) partKeysSnap.set(id, new Set(pk));
+            S.wbDirtyParts.delete(id);
+            inFlightPids.add(id);
+          });
           pidsToDel.forEach(id => S.wbDeletedPids.delete(id));
 
           try {
             for (const pid of pidsToDel) await deleteProjectTx(pid);
-            for (const p of projsToSave) await saveProjectTx(p, false);
+            for (const p of projsToSave) await saveProjectTx(p, false, partKeysSnap.get(p.id) || null);
             if (needMeta) await saveMetaTx();
             S.saveErr = 0;
             if (!wbJnlMem.length && !S.wbDirtyPids.size) {
               try { localStorage.removeItem(EMERG_KEY); } catch (_) {}
             }
           } catch (err) {
-            pidsToSave.forEach(id => S.wbDirtyPids.add(id));
+            pidsToSave.forEach(id => {
+              S.wbDirtyPids.add(id);
+              const pk = partKeysSnap.get(id);
+              if (pk) {
+                let s = S.wbDirtyParts.get(id);
+                if (!s) S.wbDirtyParts.set(id, (s = new Set()));
+                pk.forEach(k => s.add(k));
+              }
+            });
             if (isQuotaErr(err)) {
               showPersistentQuotaBanner();
             } else if (!S.saveErr || Date.now() - S.saveErr > 15000) {
@@ -858,7 +1183,14 @@ export function markProjectDeleted(pid) {
   if (pid) S.wbDeletedPids.add(pid);
 }
 
-export function save(pid) {
+function markDirtyPart(map, pid, partKey) {
+  if (!pid || !partKey) return;
+  let set = map.get(pid);
+  if (!set) map.set(pid, (set = new Set()));
+  set.add(partKey);
+}
+
+export function save(pid, partKey) {
   if (S.fsErr) {
     if (!S.saveErr || Date.now() - S.saveErr > 10000) {
       S.saveErr = Date.now();
@@ -867,9 +1199,11 @@ export function save(pid) {
     return;
   }
   if (S.FSOK) {
-    if (pid) S.fsDirty.add(pid);
-    else if (S.cur) S.fsDirty.add(S.cur.id);
-    else S.fsAll = true;
+    const tPid = pid || (S.cur && S.cur.id) || '';
+    if (tPid) {
+      S.fsDirty.add(tPid);
+      if (partKey) markDirtyPart(S.fsDirtyParts, tPid, partKey);
+    } else S.fsAll = true;
     if (S.fn.fsSchedule) S.fn.fsSchedule();
     return;
   }
@@ -881,6 +1215,7 @@ export function save(pid) {
       return;
     }
     S.wbDirtyPids.add(targetPid);
+    if (partKey) markDirtyPart(S.wbDirtyParts, targetPid, partKey);
   } else if (S.fsAll) {
     S.wbAll = true;
     S.fsAll = false;
@@ -944,12 +1279,14 @@ export function saveStrokeOp(f, opPayload) {
   clearTimeout(wbJnlT);
   if (cnt >= 25) {
     S.wbDirtyPids.add(p.id);
+    if (f && f.id) markDirtyPart(S.wbDirtyParts, p.id, 'draw:' + f.id);
     S.wbDirty = true;
     writeOp.then(() => webFlush(false));
   } else {
     wbJnlT = setTimeout(() => {
       wbJnlT = 0;
       S.wbDirtyPids.add(p.id);
+      if (f && f.id) markDirtyPart(S.wbDirtyParts, p.id, 'draw:' + f.id);
       S.wbDirty = true;
       webFlush(false);
     }, 3000);

@@ -3,7 +3,22 @@ import { $, aviso, msg, uid } from '../core/dom.js';
 import { normRec, normTh } from '../core/color.js';
 import { allFolders, isMacro, norm } from '../core/model.js';
 import { applyJournalEntries, parseNdjsonJournal } from './journal.js';
+import {
+  assembleProjectFromParts,
+  buildPartStateFromLoaded,
+  extractDirtyParts,
+  fileToPartKey,
+  hashStr,
+  isLegacyProjectFile,
+  partKeyToFile,
+  safePartId,
+  shouldPartProject,
+  splitProjectToParts,
+  verifyManifestConsistency,
+} from './parts.js';
 import { devRecBoot, devRecCompact, devRecJournal } from '../dev/metrics.js';
+
+export { hashStr };
 
 let lastMeta = '', wt2 = 0, busy = false, again = false, ptrDn = 0, forceCompact = false;
 let flushProm = null, jnlT = 0, jnlChain = Promise.resolve(), conflictSeq = 0;
@@ -11,21 +26,9 @@ const jnlCount = new Map(), jnlSeq = new Map();
 
 export const fname = p => (String(p.name || 'Proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 40) || 'Proyecto') + '__' + p.id + '.json';
 export const jname = pid => String(pid) + '.journal.ndjson';
+export const partDir = pid => ROOT + '/proyectos/' + safePartId(pid);
+export const partJname = pid => partDir(pid) + '/journal.ndjson';
 const isTmpName = nm => /\.tmp(\.[A-Za-z0-9_-]+)*$/i.test(String(nm || ''));
-
-// Compact dual-32-bit FNV-1a fingerprint so S.lastF never retains full JSON strings in RAM
-export function hashStr(s) {
-  let h1 = 0x811c9dc5 >>> 0;
-  let h2 = 0x01000193 >>> 0;
-  const str = String(s || '');
-  const n = str.length;
-  for (let i = 0; i < n; i++) {
-    const c = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ ((c << 5) ^ i), 0x85ebca6b) >>> 0;
-  }
-  return n + ':' + h1.toString(36) + ':' + h2.toString(36);
-}
 
 export function fsHasPendingJournal() {
   for (const v of jnlCount.values()) if (v > 0) return true;
@@ -47,7 +50,9 @@ export function fsAbruptStopForTest() {
   lastMeta = '';
   S.wt0 = 0;
   S.fsDirty.clear();
+  S.fsDirtyParts.clear();
   S.lastF.clear();
+  S.lastParts.clear();
   S.fsBad.clear();
 }
 
@@ -166,17 +171,150 @@ export async function fsInit() {
   }
 }
 
-async function quarantineConflict(loserNm, allNamesSet) {
+async function quarantineConflict(loserNm, allNamesSet, srcSubdir = 'proyectos', prefix = '') {
   await fsMk(ROOT + '/conflictos', S.DIR);
   const base = loserNm.replace(/\.json$/i, '');
   const stamp = Date.now() + (conflictSeq++ ? '-' + conflictSeq : '');
-  const dstName = base + '__' + stamp + '.json';
+  const dstName = (prefix ? safePartId(prefix) + '__' : '') + base + '__' + stamp + '.json';
   const dstRel = ROOT + '/conflictos/' + dstName;
-  await fsRename(ROOT + '/proyectos/' + loserNm, dstRel, S.DIR, S.DIR);
-  if (allNamesSet.has(loserNm + '.bak')) {
-    try { await fsRename(ROOT + '/proyectos/' + loserNm + '.bak', dstRel + '.bak', S.DIR, S.DIR); } catch (_) {}
+  await fsRename(ROOT + '/' + srcSubdir + '/' + loserNm, dstRel, S.DIR, S.DIR);
+  if (allNamesSet && allNamesSet.has(loserNm + '.bak')) {
+    try { await fsRename(ROOT + '/' + srcSubdir + '/' + loserNm + '.bak', dstRel + '.bak', S.DIR, S.DIR); } catch (_) {}
   }
   aviso('Conflicto de sincronización movido a ' + ROOT + '/conflictos/' + dstName);
+}
+
+async function moveToTrash(srcRel, pid, fileNm) {
+  try {
+    const trashDir = ROOT + '/papelera/' + safePartId(pid);
+    await fsMk(trashDir, S.DIR);
+    await fsRename(srcRel, trashDir + '/' + fileNm + '__' + Date.now(), S.DIR, S.DIR);
+  } catch (_) {}
+}
+
+async function loadPartedDir(dirName, dirMt, ioAcc) {
+  const fs = getFS();
+  const subRel = 'proyectos/' + dirName;
+  const fullDir = ROOT + '/' + subRel;
+  let entries = [];
+  try {
+    const t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+    const rd = await fs.readdir({ path: fullDir, directory: S.DIR });
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) ioAcc.ioMs += performance.now() - t0;
+    entries = (rd.files || []).map(f => (typeof f === 'string' ? { name: f, mt: 0 } : { name: f.name, mt: +f.mtime || 0 }));
+  } catch (_) {
+    return null;
+  }
+
+  const clean = [];
+  for (const it of entries) {
+    if (isTmpName(it.name)) {
+      try { await fs.deleteFile({ path: fullDir + '/' + it.name, directory: S.DIR }); } catch (_) {}
+      continue;
+    }
+    clean.push(it);
+  }
+  const namesSet = new Set(clean.map(x => x.name));
+
+  const readJsonWithBak = async (relFile, label) => {
+    try {
+      const t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+      const r = await fs.readFile({ path: fullDir + '/' + relFile, directory: S.DIR, encoding: 'utf8' });
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) ioAcc.ioMs += performance.now() - t0;
+      return { obj: JSON.parse(r.data), raw: r.data, recovered: false };
+    } catch (_) {}
+    if (namesSet.has(relFile + '.bak')) {
+      try {
+        const t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+        const r = await fs.readFile({ path: fullDir + '/' + relFile + '.bak', directory: S.DIR, encoding: 'utf8' });
+        if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) ioAcc.ioMs += performance.now() - t0;
+        S.fsNeedFix = true;
+        aviso('Recuperado ' + label + ' desde copia .bak');
+        return { obj: JSON.parse(r.data), raw: '', recovered: true };
+      } catch (_) {}
+    }
+    return null;
+  };
+
+  const mRes = await readJsonWithBak('manifest.json', dirName + '/manifest.json');
+  if (!mRes || !mRes.obj || !mRes.obj.id) {
+    if (namesSet.size > 0) {
+      S.fsImgGcBlocked = true;
+      aviso('Carpeta de proyecto dañada (' + dirName + '): limpieza de imágenes bloqueada.');
+    }
+    return null;
+  }
+  const manifest = mRes.obj;
+  const expectedFiles = new Set(['manifest.json']);
+  const partKeys = Array.isArray(manifest.partKeys) ? manifest.partKeys.slice() : [];
+  if (!partKeys.length) {
+    if (namesSet.has('matrix.json')) partKeys.push('matrix');
+    for (const it of clean) {
+      const pk = fileToPartKey(it.name);
+      if (pk && pk !== 'manifest' && !partKeys.includes(pk)) partKeys.push(pk);
+    }
+  }
+  for (const pk of partKeys) expectedFiles.add(partKeyToFile(pk));
+
+  // Quarantine OneDrive conflict copies inside proyectos/<id>/ (0 deleteFile!)
+  for (const it of clean) {
+    if (!/\.json$/i.test(it.name)) continue;
+    if (expectedFiles.has(it.name)) continue;
+    try {
+      await quarantineConflict(it.name, namesSet, subRel, dirName);
+    } catch (e) {
+      S.fsImgGcBlocked = true;
+      aviso('No se pudo mover conflicto ' + dirName + '/' + it.name + ': ' + msg(e));
+    }
+  }
+
+  const partsMap = new Map();
+  let missingAnyPart = false;
+  for (const pk of partKeys) {
+    const pFile = partKeyToFile(pk);
+    const pRes = await readJsonWithBak(pFile, dirName + '/' + pFile);
+    if (pRes && pRes.obj && typeof pRes.obj === 'object') {
+      partsMap.set(pk, pRes.obj);
+    } else {
+      missingAnyPart = true;
+      S.fsImgGcBlocked = true;
+    }
+  }
+  if (missingAnyPart) {
+    aviso('Parte dañada o faltante en ' + (manifest.name || dirName) + ': limpieza de imágenes bloqueada.');
+  }
+
+  const p = assembleProjectFromParts(manifest, partsMap);
+  if (!p) {
+    S.fsImgGcBlocked = true;
+    return null;
+  }
+
+  let hasJournal = false;
+  const dirtyJournalParts = new Set();
+  if (namesSet.has('journal.ndjson')) {
+    try {
+      const t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+      const rawJ = (await fs.readFile({ path: fullDir + '/journal.ndjson', directory: S.DIR, encoding: 'utf8' })).data;
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) ioAcc.ioMs += performance.now() - t0;
+      const tj0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+      const { entries: jEntries } = parseNdjsonJournal(rawJ);
+      if (jEntries.length) {
+        applyJournalEntries(p, jEntries);
+        for (const e of jEntries) if (e && e.fid) dirtyJournalParts.add('draw:' + e.fid);
+        hasJournal = true;
+      } else {
+        try { await fs.deleteFile({ path: fullDir + '/journal.ndjson', directory: S.DIR }); } catch (_) {}
+      }
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+        ioAcc.jnlMs += performance.now() - tj0;
+        ioAcc.jnlCnt += jEntries.length;
+      }
+    } catch (_) {}
+  }
+
+  const partState = buildPartStateFromLoaded(manifest, mRes.raw, partsMap, p);
+  return { p, dirName, mt: dirMt || +(manifest.rev || 0), partState, hasJournal, dirtyJournalParts, manifestHash: partState.manifestHash };
 }
 
 export async function fsLoad() {
@@ -226,21 +364,48 @@ export async function fsLoad() {
     const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     const rd = await fs.readdir({ path: ROOT + '/proyectos', directory: S.DIR });
     if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
-    names = rd.files.map(f => (typeof f === 'string' ? { name: f, mt: 0 } : { name: f.name, mt: +f.mtime || 0 }));
+    names = (rd.files || []).map(f => (typeof f === 'string'
+      ? { name: f, mt: 0, type: '' }
+      : { name: f.name, mt: +f.mtime || 0, type: f.type || '' }));
   } catch (_) {}
 
   const cleanNames = [];
+  const dirItems = [];
   for (const item of names) {
     if (isTmpName(item.name)) {
       try { await fs.deleteFile({ path: ROOT + '/proyectos/' + item.name, directory: S.DIR }); } catch (_) {}
       continue;
+    }
+    if (isLegacyProjectFile(item.name)) {
+      // Merit precision #1: never load *.legacy.json as active project and NEVER delete it
+      continue;
+    }
+    if (item.type === 'directory') {
+      dirItems.push(item);
+      continue;
+    }
+    if (!item.type && !/\./.test(item.name)) {
+      // Fallback directory detection when readdir omits entry.type
+      try {
+        await fs.readdir({ path: ROOT + '/proyectos/' + item.name, directory: S.DIR });
+        dirItems.push(item);
+        continue;
+      } catch (_) {}
     }
     cleanNames.push(item);
   }
   const allNamesSet = new Set(cleanNames.map(x => x.name));
 
   const projects = [], seen = new Map(), conflicts = [];
+  const loadedPartStates = new Map();
+  const recoveredPartedJnl = new Map();
   const chooseBetter = (a, b) => {
+    if (a.parted !== b.parted) {
+      const ra = +(a.p && a.p.rev) || 0, rb = +(b.p && b.p.rev) || 0;
+      if (ra !== rb) return rb > ra;
+      if (a.mt && b.mt && a.mt !== b.mt) return b.mt > a.mt;
+      return !!b.parted;
+    }
     if (a.mt && b.mt && a.mt !== b.mt) return b.mt > a.mt;
     const ra = +(a.p && a.p.rev) || 0, rb = +(b.p && b.p.rev) || 0;
     if (ra !== rb) return rb > ra;
@@ -248,26 +413,40 @@ export async function fsLoad() {
     if (ca !== cb) return cb;
     return false;
   };
-  const putP = (p, nm, raw, mt) => {
+  const putP = (p, nm, raw, mt, parted = false) => {
     const o = seen.get(p.id);
-    const cand = { p, nm, raw, mt };
+    const cand = { p, nm, raw, mt, parted };
     if (!o) { seen.set(p.id, cand); return; }
     const bWins = chooseBetter(o, cand);
     const loser = bWins ? o : cand;
     if (bWins) seen.set(p.id, cand);
-    if (loser.nm && loser.nm !== (bWins ? cand.nm : o.nm)) conflicts.push(loser.nm);
+    if (!loser.parted && loser.nm && loser.nm !== (bWins ? cand.nm : o.nm)) conflicts.push(loser.nm);
   };
+
+  // Load parted project directories (Notas/proyectos/<id>/)
+  const ioAcc = { ioMs: 0, jnlMs: 0, jnlCnt: 0 };
+  for (const dItem of dirItems) {
+    const res = await loadPartedDir(dItem.name, dItem.mt, ioAcc);
+    if (res && res.p) {
+      putP(res.p, res.dirName, '', res.mt, true);
+      loadedPartStates.set(res.p.id, res.partState);
+      if (res.hasJournal) recoveredPartedJnl.set(res.p.id, res.dirtyJournalParts);
+    }
+  }
+  _ioMs += ioAcc.ioMs;
+  _jnlMs += ioAcc.jnlMs;
+  _jnlCnt += ioAcc.jnlCnt;
 
   const quarantined = [];
   for (const { name: nm, mt } of cleanNames) {
-    if (!/\.json$/i.test(nm)) continue;
+    if (!/\.json$/i.test(nm) || isLegacyProjectFile(nm)) continue;
     let ok = false;
     try {
       const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       const raw = (await fs.readFile({ path: ROOT + '/proyectos/' + nm, directory: S.DIR, encoding: 'utf8' })).data;
       if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
       const p = JSON.parse(raw);
-      if (p && p.id) { putP(p, nm, raw, mt); ok = true; }
+      if (p && p.id) { putP(p, nm, raw, mt, false); ok = true; }
     } catch (_) {}
     if (!ok) {
       try {
@@ -275,7 +454,7 @@ export async function fsLoad() {
         const raw = (await fs.readFile({ path: ROOT + '/proyectos/' + nm + '.bak', directory: S.DIR, encoding: 'utf8' })).data;
         if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
         const p = JSON.parse(raw);
-        if (p && p.id) { putP(p, nm, '', mt); S.fsNeedFix = true; ok = true; aviso('Recuperado ' + nm + ' desde copia .bak'); }
+        if (p && p.id) { putP(p, nm, '', mt, false); S.fsNeedFix = true; ok = true; aviso('Recuperado ' + nm + ' desde copia .bak'); }
       } catch (_) {}
     }
     if (!ok) {
@@ -334,9 +513,16 @@ export async function fsLoad() {
   }
 
   S.lastF.clear();
-  for (const { p, nm, raw } of seen.values()) {
+  S.lastParts.clear();
+  for (const { p, nm, raw, parted } of seen.values()) {
     projects.push(p);
-    S.lastF.set(p.id, { file: nm, hash: raw ? hashStr(raw) : '' });
+    if (parted && loadedPartStates.has(p.id)) {
+      const pst = loadedPartStates.get(p.id);
+      S.lastParts.set(p.id, pst);
+      S.lastF.set(p.id, { file: nm, parted: true, hash: pst.manifestHash });
+    } else {
+      S.lastF.set(p.id, { file: nm, parted: false, hash: raw ? hashStr(raw) : '' });
+    }
   }
   const o = meta.order || [];
   projects.sort((a, b) => {
@@ -370,8 +556,33 @@ export async function fsLoad() {
   });
   const _normMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tn0 : 0;
 
-  if (recoveredJnlPids.size) {
+  if (recoveredJnlPids.size || recoveredPartedJnl.size) {
     for (const p of normalized.projects) {
+      if (recoveredPartedJnl.has(p.id) && S.lastParts.has(p.id)) {
+        try {
+          const explicit = recoveredPartedJnl.get(p.id);
+          const diff = extractDirtyParts(p, S.lastParts.get(p.id), explicit);
+          const dir = partDir(p.id);
+          for (const [pk, json] of diff.dirtyJsons) {
+            const pFile = partKeyToFile(pk);
+            await fsMakeBak(dir + '/' + pFile, dir + '/' + pFile + '.bak', S.DIR);
+            await fsWriteAtomic(dir + '/' + pFile, json, S.DIR, 'utf8');
+          }
+          if (diff.manifestDirty) {
+            await fsMakeBak(dir + '/manifest.json', dir + '/manifest.json.bak', S.DIR);
+            await fsWriteAtomic(dir + '/manifest.json', diff.manifestJson, S.DIR, 'utf8');
+          }
+          try { await fs.deleteFile({ path: partJname(p.id), directory: S.DIR }); } catch (_) {}
+          S.lastParts.set(p.id, diff.nextState);
+          S.lastF.set(p.id, { file: safePartId(p.id), parted: true, hash: diff.manifestHash });
+          p._parted = true;
+          p._imgRefs = diff.manifest.imgRefs;
+        } catch (_) {
+          S.fsDirty.add(p.id);
+          S.fsNeedFix = true;
+        }
+        continue;
+      }
       if (!recoveredJnlPids.has(p.id)) continue;
       try {
         const file = fname(p), j = JSON.stringify(p);
@@ -383,7 +594,7 @@ export async function fsLoad() {
           try { await fs.deleteFile({ path: ROOT + '/proyectos/' + l.file + '.bak', directory: S.DIR }); } catch (_) {}
         }
         try { await fs.deleteFile({ path: ROOT + '/proyectos/' + jname(p.id), directory: S.DIR }); } catch (_) {}
-        S.lastF.set(p.id, { file, hash: hashStr(j) });
+        S.lastF.set(p.id, { file, parted: false, hash: hashStr(j) });
       } catch (_) {
         S.fsDirty.add(p.id);
         S.fsNeedFix = true;
@@ -443,7 +654,13 @@ export function fsAppendJournal(pid, entry) {
   jnlCount.set(pid, cnt);
   const line = JSON.stringify(entry) + '\n';
   const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _t0 : 0;
-  const rel = ROOT + '/proyectos/' + jname(pid);
+  const isParted = S.lastParts.has(pid) || !!(S.cur && S.cur.id === pid && S.cur._parted);
+  if (isParted && entry.fid) {
+    let set = S.fsDirtyParts.get(pid);
+    if (!set) S.fsDirtyParts.set(pid, (set = new Set()));
+    set.add('draw:' + entry.fid);
+  }
+  const rel = isParted ? partJname(pid) : (ROOT + '/proyectos/' + jname(pid));
 
   const op = jnlChain.then(async () => {
     try {
@@ -491,11 +708,19 @@ export function fsFlush(compactAll = false) {
         forceCompact = false;
         const full = S.fsAll;
         const dirty = new Set(S.fsDirty);
+        const dirtyPartsSnap = new Map();
+        for (const [pid, set] of S.fsDirtyParts) {
+          if (set && set.size) {
+            dirtyPartsSnap.set(pid, new Set(set));
+            dirty.add(pid);
+          }
+        }
         if (doCompact || !S.cur) {
           for (const [pid, cnt] of jnlCount) if (cnt > 0) dirty.add(pid);
         }
         S.fsAll = false;
         S.fsDirty.clear();
+        S.fsDirtyParts.clear();
 
         const ids = new Set();
         const failedNames = [];
@@ -505,18 +730,146 @@ export function fsFlush(compactAll = false) {
           ids.add(p.id);
           const l = S.lastF.get(p.id);
           const hasJnl = (jnlCount.get(p.id) || 0) > 0;
+          const explicitKeys = dirtyPartsSnap.get(p.id) || null;
           if (!full && l && !dirty.has(p.id) && !(doCompact && hasJnl)) continue;
           const seqSnap = jnlSeq.get(p.id) || 0;
+
+          // --- Fase D.1: Parted storage for Macro projects (lazy migration + dirty-part writes) ---
+          if (shouldPartProject(p)) {
+            const dir = partDir(p.id);
+            const prevState = S.lastParts.get(p.id);
+            if (!prevState) {
+              // First-time migration (legacy single file or new macro -> proyectos/<id>/)
+              const _tm0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+              const split = splitProjectToParts(p);
+              const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tm0 : 0;
+              try {
+                const _tio0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+                await fsMk(dir, S.DIR);
+                let totalBytes = split.manifestJson.length;
+                for (const [pk, json] of split.partJsons) {
+                  totalBytes += json.length;
+                  await fsWriteAtomic(dir + '/' + partKeyToFile(pk), json, S.DIR, 'utf8');
+                }
+                await fsWriteAtomic(dir + '/manifest.json', split.manifestJson, S.DIR, 'utf8');
+                // Verify manifest readback & consistency before renaming legacy file (0 deleteFile!)
+                const rb = await fs.readFile({ path: dir + '/manifest.json', directory: S.DIR, encoding: 'utf8' });
+                const rbMan = JSON.parse(rb.data);
+                if (!verifyManifestConsistency(split.manifest, [...split.parts.keys()], rbMan)) {
+                  throw new Error('Verificación de manifest falló tras migración a partes');
+                }
+                if (l && l.file && !l.parted) {
+                  const legRel = ROOT + '/proyectos/' + safePartId(p.id) + '.legacy.json';
+                  try { await fsRename(ROOT + '/proyectos/' + l.file, legRel, S.DIR, S.DIR); } catch (_) {}
+                  try { await fsRename(ROOT + '/proyectos/' + l.file + '.bak', legRel + '.bak', S.DIR, S.DIR); } catch (_) {}
+                }
+                if (hasJnl) {
+                  if ((jnlSeq.get(p.id) || 0) === seqSnap) {
+                    jnlCount.delete(p.id);
+                    try { await fs.deleteFile({ path: ROOT + '/proyectos/' + jname(p.id), directory: S.DIR }); } catch (_) {}
+                    try { await fs.deleteFile({ path: partJname(p.id), directory: S.DIR }); } catch (_) {}
+                  } else {
+                    S.fsDirty.add(p.id);
+                    again = true;
+                    forceCompact = true;
+                  }
+                }
+                p._parted = true;
+                p._imgRefs = split.manifest.imgRefs;
+                S.lastParts.set(p.id, {
+                  manifestHash: split.manifestHash,
+                  partHashes: split.partHashes,
+                  drawMeta: split.drawMeta,
+                  drawSigs: split.drawSigs,
+                });
+                S.lastF.set(p.id, { file: safePartId(p.id), parted: true, hash: split.manifestHash });
+                if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+                  devRecCompact({ backend: 'FS-parts', pid: p.id, mainMs: _mainMs, ioMs: performance.now() - _tio0, bytes: totalBytes });
+                }
+              } catch (projErr) {
+                S.fsDirty.add(p.id);
+                failedNames.push(p.name || p.id);
+                lastProjErr = projErr;
+              }
+              continue;
+            }
+
+            // Incremental dirty-part write for already-parted macro
+            const _tm0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+            const diff = extractDirtyParts(p, prevState, full ? null : explicitKeys);
+            const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tm0 : 0;
+            if (!diff.dirtyParts.size && !diff.removedKeys.length && !diff.manifestDirty && !hasJnl) continue;
+
+            try {
+              const _tio0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+              await fsMk(dir, S.DIR);
+              let totalBytes = 0;
+              for (const [pk, json] of diff.dirtyJsons) {
+                const pFile = partKeyToFile(pk);
+                const badKey = p.id + '|' + pk;
+                if (prevState.partHashes[pk] && !S.fsBad.has(badKey)) {
+                  await fsMakeBak(dir + '/' + pFile, dir + '/' + pFile + '.bak', S.DIR);
+                }
+                S.fsBad.add(badKey);
+                await fsWriteAtomic(dir + '/' + pFile, json, S.DIR, 'utf8');
+                S.fsBad.delete(badKey);
+                totalBytes += json.length;
+              }
+              for (const rmKey of diff.removedKeys) {
+                const pFile = partKeyToFile(rmKey);
+                await moveToTrash(dir + '/' + pFile, p.id, pFile);
+                await moveToTrash(dir + '/' + pFile + '.bak', p.id, pFile + '.bak');
+              }
+              if (diff.manifestDirty) {
+                const badKey = p.id + '|manifest';
+                if (!S.fsBad.has(badKey)) {
+                  await fsMakeBak(dir + '/manifest.json', dir + '/manifest.json.bak', S.DIR);
+                }
+                S.fsBad.add(badKey);
+                await fsWriteAtomic(dir + '/manifest.json', diff.manifestJson, S.DIR, 'utf8');
+                S.fsBad.delete(badKey);
+                totalBytes += diff.manifestJson.length;
+              }
+              if (hasJnl) {
+                if ((jnlSeq.get(p.id) || 0) === seqSnap) {
+                  jnlCount.delete(p.id);
+                  try { await fs.deleteFile({ path: partJname(p.id), directory: S.DIR }); } catch (_) {}
+                } else {
+                  S.fsDirty.add(p.id);
+                  again = true;
+                  forceCompact = true;
+                }
+              }
+              p._parted = true;
+              p._imgRefs = diff.manifest.imgRefs;
+              S.lastParts.set(p.id, diff.nextState);
+              S.lastF.set(p.id, { file: safePartId(p.id), parted: true, hash: diff.manifestHash });
+              if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ && totalBytes > 0) {
+                devRecCompact({ backend: 'FS-parts', pid: p.id, mainMs: _mainMs, ioMs: performance.now() - _tio0, bytes: totalBytes });
+              }
+            } catch (projErr) {
+              S.fsDirty.add(p.id);
+              if (explicitKeys) {
+                let s = S.fsDirtyParts.get(p.id);
+                if (!s) S.fsDirtyParts.set(p.id, (s = new Set()));
+                explicitKeys.forEach(k => s.add(k));
+              }
+              failedNames.push(p.name || p.id);
+              lastProjErr = projErr;
+            }
+            continue;
+          }
+
           const _tm0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
           const file = fname(p), j = JSON.stringify(p), h = hashStr(j);
-          const renamed = !!(l && l.file && l.file !== file);
+          const renamed = !!(l && l.file && !l.parted && l.file !== file);
           const changed = !l || !l.hash || l.hash !== h || renamed || hasJnl;
           const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tm0 : 0;
           if (!changed) continue;
 
           try {
             const _tio0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
-            if (!renamed && l && l.file && !S.fsBad.has(p.id)) {
+            if (!renamed && l && l.file && !l.parted && !S.fsBad.has(p.id)) {
               await fsMakeBak(ROOT + '/proyectos/' + l.file, ROOT + '/proyectos/' + file + '.bak', S.DIR);
             }
             S.fsBad.add(p.id);
@@ -542,7 +895,7 @@ export function fsFlush(compactAll = false) {
                 forceCompact = true;
               }
             }
-            S.lastF.set(p.id, { file, hash: h });
+            S.lastF.set(p.id, { file, parted: false, hash: h });
             if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
               devRecCompact({ backend: 'FS', pid: p.id, mainMs: _mainMs, ioMs: performance.now() - _tio0, bytes: j.length });
             }
@@ -555,21 +908,42 @@ export function fsFlush(compactAll = false) {
 
         for (const [id, l] of [...S.lastF]) {
           if (!ids.has(id)) {
-            try { await fs.deleteFile({ path: ROOT + '/proyectos/' + l.file, directory: S.DIR }); } catch (_) {}
-            try { await fs.deleteFile({ path: ROOT + '/proyectos/' + l.file + '.bak', directory: S.DIR }); } catch (_) {}
-            try { await fs.deleteFile({ path: ROOT + '/proyectos/' + jname(id), directory: S.DIR }); } catch (_) {}
+            if (l && l.parted) {
+              const dir = partDir(id);
+              try {
+                const rd = await fs.readdir({ path: dir, directory: S.DIR });
+                for (const it of (rd.files || [])) {
+                  const nm = typeof it === 'string' ? it : it.name;
+                  await moveToTrash(dir + '/' + nm, id, nm);
+                }
+              } catch (_) {}
+              S.lastParts.delete(id);
+            } else {
+              try { await fs.deleteFile({ path: ROOT + '/proyectos/' + l.file, directory: S.DIR }); } catch (_) {}
+              try { await fs.deleteFile({ path: ROOT + '/proyectos/' + l.file + '.bak', directory: S.DIR }); } catch (_) {}
+              try { await fs.deleteFile({ path: ROOT + '/proyectos/' + jname(id), directory: S.DIR }); } catch (_) {}
+            }
             jnlCount.delete(id);
             jnlSeq.delete(id);
             S.lastF.delete(id);
           }
         }
 
+        // Merit precision #3: Safe Image GC respecting manifest.imgRefs for parted projects
         const refs = new Set();
-        S.db.projects.forEach(p => allFolders(p).forEach(f => { if (f.kind === 'img' && f.img) refs.add(f.img); }));
+        let unknownImgRefs = false;
+        for (const p of S.db.projects) {
+          if (p && p._parted && p._unloadedMaps) {
+            if (Array.isArray(p._imgRefs)) p._imgRefs.forEach(img => refs.add(img));
+            else unknownImgRefs = true;
+          } else {
+            allFolders(p).forEach(f => { if (f.kind === 'img' && f.img) refs.add(f.img); });
+          }
+        }
         if (S.imgKeep) {
           S.imgKeep = false;
           S.lastImgs = refs;
-        } else if (!S.fsImgGcBlocked && !S.fsErr && !failedNames.length) {
+        } else if (!unknownImgRefs && !S.fsImgGcBlocked && !S.fsErr && !failedNames.length) {
           for (const n of [...S.lastImgs]) {
             if (!refs.has(n)) {
               try { await fs.deleteFile({ path: ROOT + '/' + IMG + '/' + n, directory: S.DIR }); } catch (_) {}

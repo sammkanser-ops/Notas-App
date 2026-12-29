@@ -28,8 +28,11 @@ import {
   fsFlush,
   fsLoad,
   fsWriteAtomic,
+  partDir,
+  partJname,
 } from '../src/storage/fs.js';
 import {
+  getWebPartState,
   getWebProjRev,
   save,
   saveStrokeOp,
@@ -38,6 +41,13 @@ import {
   webLoad,
 } from '../src/storage/web.js';
 import { buildJournalEntry } from '../src/storage/journal.js';
+import {
+  PARTS_SCHEMA,
+  partKeyToFile,
+  shouldPartNormal,
+  shouldPartProject,
+  splitProjectToParts,
+} from '../src/storage/parts.js';
 import { srvMinimapSvg } from '../src/matrix/matrix.js';
 import { hasPendingFabHold, initMenuEvents, menu, setFabOpen } from '../src/ui/menu.js';
 import { computeSqliteVerdict, evaluateUniBudgets, genUniMacroProject } from '../src/dev/bench.js';
@@ -498,10 +508,21 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
       listDirNames(p, dir = 'DOCUMENTS') {
         const prefix = (dir || 'DOCUMENTS') + ':' + String(p || '').replace(/^[/\\]+|[/\\]+$/g, '') + '/';
         const out = [];
+        const seenDirs = new Set();
         for (const [k, v] of files) {
           if (!k.startsWith(prefix)) continue;
           const rest = k.slice(prefix.length);
-          if (rest && !rest.includes('/')) out.push({ name: rest, mtime: v.mtime, size: v.data.length });
+          if (!rest) continue;
+          const slash = rest.indexOf('/');
+          if (slash < 0) {
+            out.push({ name: rest, mtime: v.mtime, size: v.data.length, type: 'file' });
+          } else {
+            const dName = rest.slice(0, slash);
+            if (!seenDirs.has(dName)) {
+              seenDirs.add(dName);
+              out.push({ name: dName, mtime: v.mtime, size: 0, type: 'directory' });
+            }
+          }
         }
         return out;
       },
@@ -600,17 +621,22 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
           throw err;
         }
       };
+      const normKey = k => (Array.isArray(k) ? JSON.stringify(k) : k);
+      const extractKey = (val, k) => {
+        if (Array.isArray(st.keyPath)) return normKey(st.keyPath.map(f => val[f]));
+        return st.keyPath ? val[st.keyPath] : normKey(k);
+      };
       return {
         createIndex(name, keyPath) { st.indexes.set(name, keyPath); },
-        get: k => enqueue(() => cloneV(st.data.get(k))),
+        get: k => enqueue(() => cloneV(st.data.get(normKey(k)))),
         getAll: () => enqueue(() => [...st.data.values()].map(cloneV)),
         put: (v, k) => enqueue(() => {
           checkQuota();
           const val = cloneV(v);
-          let keyVal = st.keyPath ? val[st.keyPath] : k;
+          let keyVal = extractKey(val, k);
           if (keyVal === undefined && st.autoIncrement) {
             keyVal = ++st.seq;
-            if (st.keyPath) val[st.keyPath] = keyVal;
+            if (st.keyPath && !Array.isArray(st.keyPath)) val[st.keyPath] = keyVal;
           }
           st.data.set(keyVal, val);
           return keyVal;
@@ -618,15 +644,15 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
         add: (v, k) => enqueue(() => {
           checkQuota();
           const val = cloneV(v);
-          let keyVal = st.keyPath ? val[st.keyPath] : k;
+          let keyVal = extractKey(val, k);
           if (keyVal === undefined && st.autoIncrement) {
             keyVal = ++st.seq;
-            if (st.keyPath) val[st.keyPath] = keyVal;
+            if (st.keyPath && !Array.isArray(st.keyPath)) val[st.keyPath] = keyVal;
           }
           st.data.set(keyVal, val);
           return keyVal;
         }),
-        delete: k => enqueue(() => { st.data.delete(k); }),
+        delete: k => enqueue(() => { st.data.delete(normKey(k)); }),
         clear: () => enqueue(() => { st.data.clear(); }),
         index: name => {
           const kp = st.indexes.get(name);
@@ -1088,6 +1114,7 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
     expect(mainSrc).toContain("'app-before-close'");
     expect(mainSrc).toContain("'app-flush-done'");
     expect(mainSrc).toContain('3000');
+    expect(mainSrc).toContain("ent.isDirectory() ? 'directory' : 'file'");
     expect(preloadSrc).toContain('writeAtomic:');
     expect(preloadSrc).toContain('appendFile:');
     expect(preloadSrc).toContain('rename:');
@@ -1260,6 +1287,227 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
     const txSlice = webSrc.slice(webSrc.indexOf('async function saveProjectTx'), webSrc.indexOf('async function deleteProjectTx'));
     expect(txSlice).not.toContain('cloneObj(p)');
   });
+
+  it('Fase D.1 (FS): migrates legacy Macro to parts preserving .legacy.json (0 deleteFile), writes only dirty parts (<5% bytes), quarantines OneDrive part conflicts, round-trips .knts, and passes Kill & Reload on map/matrix/draw', async () => {
+    expect(shouldPartProject({ type: 'macro' })).toBe(true);
+    expect(shouldPartProject({ type: 'normal' })).toBe(false);
+    expect(shouldPartNormal({ type: 'normal' }, 600 * 1024)).toBe(true);
+
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    // Build a realistic legacy Macro (4 maps + heavy draw canvases + microserver draw + image)
+    const uni = genUniMacroProject(4, 0x5531d101, { skipImages: true });
+    const legacyMac = norm({ tags: [], projects: [uni.project] }).projects[0];
+    legacyMac.id = 'mac_d1';
+    // Add a microserver draw block in matrix to test matrix.json + micro draw part
+    legacyMac.matrix.blocks.push({
+      id: 'mic_d1',
+      kind: 'micro',
+      r: legacyMac.matrix.rows[legacyMac.matrix.rows.length - 1].id,
+      c: legacyMac.matrix.cols[legacyMac.matrix.cols.length - 1].id,
+      slot: 0,
+      text: 'MicroInicial',
+      color: '#3b82f6',
+      portCols: 2,
+      mini: {
+        kind: 'draw',
+        folder: {
+          id: 'mic_draw_f1',
+          kind: 'draw',
+          name: 'MicroLienzo',
+          color: '#3b82f6',
+          text: '',
+          strokes: [{ c: '#000000', w: 2, p: [[1, 2], [10, 20]] }],
+          pw: 800,
+          ph: 800,
+          pv: 2,
+          x: 0,
+          y: 0,
+          ins: 2,
+          outs: 2,
+          sheet: 'closed',
+        },
+      },
+    });
+    const legacyFile = fname(legacyMac);
+    const legacyJson = JSON.stringify(legacyMac);
+    mfs.putRaw('Notas/proyectos/' + legacyFile, legacyJson);
+
+    // 1. Load legacy macro (not migrated yet on read)
+    S.db = await fsLoad();
+    S.FSOK = true;
+    expect(S.db.projects.length).toBe(1);
+    const p = S.db.projects[0];
+    S.cur = p;
+
+    // 2. First edit -> lazy migration to Notas/proyectos/mac_d1/ + rename old file to mac_d1.legacy.json (0 deleteFile!)
+    const map1 = p.maps[1];
+    const txt1 = map1.folders.find(f => f.kind === 'text');
+    txt1.text += ' migrado';
+    save(p.id, 'map:' + map1.id);
+    await fsFlush(false);
+
+    expect(p._parted).toBe(true);
+    expect(mfs.has('Notas/proyectos/mac_d1/manifest.json')).toBe(true);
+    expect(mfs.has('Notas/proyectos/mac_d1/matrix.json')).toBe(true);
+    expect(mfs.has('Notas/proyectos/mac_d1/' + partKeyToFile('map:' + map1.id))).toBe(true);
+    expect(mfs.has('Notas/proyectos/mac_d1/draw.mic_draw_f1.json')).toBe(true);
+    expect(mfs.has('Notas/proyectos/mac_d1.legacy.json')).toBe(true);
+    expect(mfs.deleted.some(d => d.includes(legacyFile) || d.includes('.legacy.json'))).toBe(false);
+
+    // 3. Edit 1 word in Map 1 -> measure written files & bytes (< 5% of total Macro JSON, 0 draws written!)
+    const writtenPaths = [];
+    let writtenBytes = 0;
+    const origWrite = mfs.writeFile.bind(mfs);
+    mfs.writeFile = async opts => {
+      writtenPaths.push(opts.path);
+      writtenBytes += String(opts.data || '').length;
+      return origWrite(opts);
+    };
+    txt1.text += ' palabra';
+    save(p.id, 'map:' + map1.id);
+    await fsFlush(false);
+
+    expect(writtenPaths.some(wp => /draw\./.test(wp))).toBe(false);
+    expect(writtenPaths.some(wp => wp.includes(partKeyToFile('map:' + map1.id)))).toBe(true);
+    // Exclude .bak copy from raw payload ratio; even including .bak + manifest it is well under 5%
+    expect((writtenBytes / legacyJson.length) * 100).toBeLessThan(5);
+
+    // 4. Legacy caller calling save(p.id) WITHOUT partKey after editing matrix -> still writes ONLY matrix + manifest (0 draws!)
+    writtenPaths.length = 0;
+    const micBlk = p.matrix.blocks.find(b => b.id === 'mic_d1');
+    micBlk.text = 'MicroEditadoMatrix';
+    save(p.id);
+    await fsFlush(false);
+    expect(writtenPaths.some(wp => /draw\./.test(wp))).toBe(false);
+    expect(writtenPaths.some(wp => /matrix\.json/.test(wp))).toBe(true);
+    mfs.writeFile = origWrite;
+
+    // 5. Round-trip parted -> export .knts -> desempacar with 0 losses & no internal flags
+    const pkg = mkProjPkg(p, {});
+    expect(pkg.proyecto._parted).toBeUndefined();
+    expect(pkg.proyecto._imgRefs).toBeUndefined();
+    const kntsBytes = await empacar(pkg);
+    const unpacked = await desempacar({ size: kntsBytes.byteLength, arrayBuffer: async () => kntsBytes.buffer.slice(kntsBytes.byteOffset, kntsBytes.byteOffset + kntsBytes.byteLength) });
+    expect(unpacked.proyecto.maps.length).toBe(p.maps.length);
+    expect(unpacked.proyecto.maps[1].folders.find(f => f.id === txt1.id).text).toBe(txt1.text);
+    expect(unpacked.proyecto.matrix.blocks.find(b => b.id === 'mic_d1').text).toBe('MicroEditadoMatrix');
+
+    // 6. Kill & Reload across map.*, matrix.json, draw.* + OneDrive conflict inside proyectos/mac_d1/ + .legacy.json ignored
+    const draw1 = map1.folders.find(f => f.kind === 'draw');
+    const beforeStrokes = draw1.strokes.length;
+    const extraSt = { c: '#ff009e', w: 3, p: [[12.5, 24.5], [30, 40]] };
+    draw1.strokes.push(extraSt);
+    await fsAppendJournal(p.id, buildJournalEntry(p.id, draw1, map1.id, { op: 'stroke_add', stroke: extraSt }));
+    // Inject truncated tail line in proyectos/mac_d1/journal.ndjson + OneDrive conflict inside proyectos/mac_d1/
+    await mfs.appendFile({ path: partJname(p.id), data: '{"op":"stroke_add","fid":"' + draw1.id + '","stroke":{"d":[1,2' });
+    mfs.putRaw(partDir(p.id) + '/map.fake (1).json', '{"conflict":true}');
+
+    fsAbruptStopForTest();
+    const reloaded = await fsLoad();
+    // Only 1 project loaded (.legacy.json ignored & preserved, OneDrive conflict moved to conflictos/)
+    expect(reloaded.projects.length).toBe(1);
+    expect(mfs.has('Notas/proyectos/mac_d1.legacy.json')).toBe(true);
+    expect(mfs.listDirNames('Notas/conflictos').some(f => /mac_d1__map\.fake/.test(f.name))).toBe(true);
+    const rp = reloaded.projects[0];
+    expect(rp.maps[1].folders.find(f => f.id === txt1.id).text).toBe(txt1.text);
+    expect(rp.matrix.blocks.find(b => b.id === 'mic_d1').text).toBe('MicroEditadoMatrix');
+    expect(rp.maps[1].folders.find(f => f.id === draw1.id).strokes.length).toBe(beforeStrokes + 1);
+    expect(mfs.has(partJname(p.id))).toBe(false);
+  });
+
+  it('Fase D.1 (Web IDB v2 -> v3): upgrades additively, migrates legacy Macro to parts store preserving projects_bak, writes only dirty parts, and recovers journal on Kill & Reload', async () => {
+    const fidb = createFakeIndexedDB();
+    globalThis.indexedDB = fidb;
+
+    // Seed an existing v2 IndexedDB with a legacy Macro in projects store
+    const uni = genUniMacroProject(3, 0x5531d102, { skipImages: true });
+    const legMac = norm({ tags: [], projects: [uni.project] }).projects[0];
+    legMac.id = 'wmac_d1';
+    const legSize = JSON.stringify(legMac).length;
+
+    await new Promise((res, rej) => {
+      const r = fidb.open('notas_db_v1', 2);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        db.createObjectStore('kv');
+        db.createObjectStore('meta', { keyPath: 'k' });
+        db.createObjectStore('projects', { keyPath: 'id' });
+        db.createObjectStore('projects_bak', { keyPath: 'id' });
+        const js = db.createObjectStore('journal', { keyPath: 'seq', autoIncrement: true });
+        js.createIndex('pid', 'pid', { unique: false });
+      };
+      r.onsuccess = () => {
+        const db = r.result;
+        const tx = db.transaction(['kv', 'meta', 'projects'], 'readwrite');
+        tx.objectStore('kv').put(true, 'migrated_v2');
+        tx.objectStore('meta').put({ k: 'app', rev: 1, tags: [], order: ['wmac_d1'] });
+        tx.objectStore('projects').put({ id: 'wmac_d1', rev: 1, updatedAt: Date.now(), data: legMac });
+        tx.oncomplete = () => { db.close(); res(); };
+        tx.onerror = () => rej(tx.error);
+      };
+      r.onerror = () => rej(r.error);
+    });
+
+    // Open with webLoad() -> additive v2 -> v3 upgrade creates parts & parts_bak without losing v2 data
+    S.db = await webLoad();
+    S.webReady = true;
+    expect(S.db.projects.length).toBe(1);
+    expect(fidb.peekStore('notas_db_v1', 'parts')).not.toBeNull();
+    expect(fidb.peekStore('notas_db_v1', 'parts_bak')).not.toBeNull();
+
+    const p = S.db.projects[0];
+    S.cur = p;
+    const map1 = p.maps[1];
+    const map2 = p.maps[2];
+    const txt1 = map1.folders.find(f => f.kind === 'text');
+    const draw2 = map2.folders.find(f => f.kind === 'draw');
+
+    // First save migrates Macro to parted storage (manifest in projects, parts in parts store, legacy backup in projects_bak)
+    txt1.text += ' v3mig';
+    save(p.id, 'map:' + map1.id);
+    await webFlush(false);
+
+    const projRecAfterMig = fidb.peekStore('notas_db_v1', 'projects').get('wmac_d1');
+    expect(projRecAfterMig.data._parted).toBe(true);
+    expect(projRecAfterMig.data.schema).toBe(PARTS_SCHEMA);
+    expect(JSON.stringify(projRecAfterMig.data).length).toBeLessThan(legSize * 0.1);
+    expect(fidb.peekStore('notas_db_v1', 'projects_bak').get('wmac_d1').data.maps.length).toBe(4);
+    expect(getWebPartState('wmac_d1')).not.toBeNull();
+
+    const draw2Key = JSON.stringify(['wmac_d1', 'draw:' + draw2.id]);
+    const draw2RevBefore = fidb.peekStore('notas_db_v1', 'parts').get(draw2Key).rev;
+
+    // Second edit: 1 word in Map 1 -> ONLY map1 + manifest rev advance; draw2 rev untouched!
+    txt1.text += ' una_palabra';
+    save(p.id, 'map:' + map1.id);
+    await webFlush(false);
+
+    const map1Key = JSON.stringify(['wmac_d1', 'map:' + map1.id]);
+    expect(fidb.peekStore('notas_db_v1', 'parts').get(map1Key).rev).toBe(projRecAfterMig.rev + 1);
+    expect(fidb.peekStore('notas_db_v1', 'parts').get(draw2Key).rev).toBe(draw2RevBefore);
+
+    // Edit matrix + uncompacted draw stroke -> Kill & Reload recovers all 3 (map.*, matrix.json, draw.*)
+    p.matrix.blocks[0].text = 'ServerEditWeb';
+    save(p.id, 'matrix');
+    await webFlush(false);
+
+    const draw1 = map1.folders.find(f => f.kind === 'draw');
+    const stBefore = draw1.strokes.length;
+    const stNew = { c: '#3ddc97', w: 4, p: [[5, 5], [15, 25]] };
+    draw1.strokes.push(stNew);
+    await saveStrokeOp(draw1, { op: 'stroke_add', stroke: stNew });
+
+    webAbruptStopForTest();
+    const reloaded = await webLoad();
+    expect(reloaded.projects.length).toBe(1);
+    const rp = reloaded.projects[0];
+    expect(rp._parted).toBe(true);
+    expect(rp.maps[1].folders.find(f => f.id === txt1.id).text).toBe(txt1.text);
+    expect(rp.matrix.blocks[0].text).toBe('ServerEditWeb');
+    expect(rp.maps[1].folders.find(f => f.id === draw1.id).strokes.length).toBe(stBefore + 1);
+  });
 });
 
 describe('menu FAB (+) hitbox guard (v1.5.1)', () => {
@@ -1355,7 +1603,7 @@ describe('built singlefile index.html', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.5\.2'/);
+    expect(built).toMatch(/const APP_VER='1\.6\.0'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV_BUILD__|__DEV__|\[DEV/);
@@ -1377,17 +1625,17 @@ describe('built singlefile index.html', () => {
     dom.window.close();
   });
 
-  it('builds isolated index-DEV-U.1.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
-    const devPath = path.join(root, 'index-DEV-U.1.html');
+  it('builds isolated index dev-U/index-DEV-U.2.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
+    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.2.html');
     expect(fs.existsSync(devPath)).toBe(true);
     const devHtml = fs.readFileSync(devPath, 'utf8');
-    expect(devHtml).toContain('<title>[DEV U.1] Notas</title>');
-    expect(devHtml).toContain('DEV U.1 · NO USAR CON DATOS REALES');
-    expect(devHtml).toContain('1.5.2-dev-U.1');
-    expect(devHtml).toContain('notas_dev_u1');
-    expect(devHtml).toContain('notas_dev_u1_db');
-    expect(devHtml).toContain('Notas_DEV_U1');
-    expect(devHtml).toContain('notas_dev_u1_sync');
+    expect(devHtml).toContain('<title>[DEV U.2] Notas</title>');
+    expect(devHtml).toContain('DEV U.2 · NO USAR CON DATOS REALES');
+    expect(devHtml).toContain('1.6.0-dev-U.2');
+    expect(devHtml).toContain('notas_dev_u2');
+    expect(devHtml).toContain('notas_dev_u2_db');
+    expect(devHtml).toContain('Notas_DEV_U2');
+    expect(devHtml).toContain('notas_dev_u2_sync');
     // Must NEVER expose Electron sync-web.js marker or active PROD storage keys
     expect(devHtml).not.toMatch(/<!--\s*const APP_VER=/);
     expect(devHtml).not.toContain('notas_v1');
