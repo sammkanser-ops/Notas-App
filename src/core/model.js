@@ -104,7 +104,7 @@ export function normFolder(f) {
     } else delete f.view;
   }
   if (f.kind === 'img') {
-    f.img = /^[\w-]+\.jpg$/.test(f.img) ? f.img : '';
+    f.img = /^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(f.img) ? f.img : '';
     f.th = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f.th) ? f.th : '';
   }
   if (!(f.pw > 0)) { delete f.pw; delete f.ph; }

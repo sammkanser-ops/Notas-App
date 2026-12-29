@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.6.2`** modular Vite — Fase D.3 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.6.3`** modular Vite — Fase E.1 + E.2 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -136,22 +136,26 @@
   - **Límites LRU por dispositivo (`src/core/state.js`):** `MAX_MAPS_MEM = 2` / `MAX_DRAWS_MEM = 2` en teléfono/tablet (`< 1000 px` o `maxTouchPoints > 0`) y `4` / `4` en PC (`getMaxMapsMem()` / `getMaxDrawsMem()`).
   - **Expulsión segura y limpieza de cachés (`src/storage/{loader,parts,fs,web}.js`, `src/matrix/matrix.js`, `src/ui/sheets.js`, `src/main.js`):** `evictLruMaps()` y `evictLruDraws()` ordenan por recencia (`_lruAt`), nunca expulsan el mapa activo, hojas abiertas en pantalla (`S.shC` / `S.MX.openMicro`), proyectos pausados por conflicto (`S.wbPausedPids`) ni en modo solo lectura (`S.fsErr`); ante una parte sucia (`dirty` o diario pendiente), esperan su `flush` primero y abortan la expulsión si sigue sucia (0 pérdidas). Al expulsar liberan `mp.folders = null` / `mp.groups = null` / `mp.links = null` (`_loaded = false`) y `f.strokes = null` (`_drawLoaded = false`), limpian `clearTxtCache()`, `S.undoC` e imágenes huérfanas en `S.imc` preservando `_nodeCount` e `_imgRefs`.
   - **Benchmark DEV (`src/dev/bench.js`, `index dev-U/index-DEV-U.4.html`):** corregida etiqueta `Web (IndexedDB v3)` en Kill & Reload; Fase A registra ahora el **JS Heap limpio (lazy/LRU)** por separado del pico **post-`.knts` (base64, Fase E)** e incluye barrido de estabilidad LRU recorriendo todos los mapas del Macro **3 vueltas completas** (`30/30` tests Vitest en verde). — Kai
+- **`v1.6.3` (Fase `E.1 + E.2` — Contenedor `.knts` v3 ZIP binario sin base64):**
+  - **Nuevo módulo `src/knts/zip.js` (0 deps npm):** escritor/lector ZIP estándar (`PK\x03\x04`, bandera UTF-8 `0x0800`, `STORE` para imágenes y `deflate-raw` para `data.json`), tabla `crc32Num(u8)` compartida con `codec.js` (0 duplicación), y blindaje anti *zip-bomb* / *path traversal* (`ZIP_IMG_NAME_RE = /^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i`, rechazo de cifrado `bit 0`, métodos != `0`/`8`, tope de entradas y tope de stream `Math.min(uncompSize, limit, remainingTotal)`).
+  - **Integración `.knts` v3 (`KNTS_VER=3`, `src/knts/codec.js`, `src/storage/fs.js`, `src/matrix/matrix.js`, `src/core/model.js`):** `collectImgsBin()` decodifica cada imagen una por una a `Uint8Array`; `empacarZip()` firma `data.json` y cada imagen binaria por separado (`sha256` por entrada en `manifest.json`), eliminando las 3 amplificaciones de RAM (0 base64 en JSON, 0 doble `JSON.stringify`, 0 clonado profundo `JSON.parse(JSON.stringify)` en `validateStatsPostNorm()`); `verifyKntsBytes()` valida en modo streaming `verifyOnly: true` sin retener imágenes en RAM; `importarProyecto()`, `restaurarRespaldo()` y `copyProjectToMacro()` aceptan `_imgsBin` binario (liberando cada `Uint8Array` al escribir) y mantienen **100 % retrocompatibilidad** con `.knts` v1/v2 gzip y `.json` antiguos.
+  - **Links cortos `?s=` intactos:** `crearLinkCorto()` fuerza `empacar(pkg, { format: 'gzip' })` (`1f 8b`, sin imágenes), 100 % compatible con el Worker Cloudflare `notas-links`. `index dev-U/index-DEV-U.5.html` actualizado para medir `.knts` v3 ZIP en Fase A (`36/36` tests Vitest en verde). — Kai
 
-### Cómo correr `index dev-U/index-DEV-U.4.html` sin tocar datos reales ni publicar DEV
+### Cómo correr `index dev-U/index-DEV-U.5.html` sin tocar datos reales ni publicar DEV
 
 *(Regla DEV: subir `DEV_VER` en `src/core/state.js` en cada compilación DEV nueva dentro de `index dev-<Letra>/`; al cerrar la versión final, vaciar esa carpeta y pasar a la siguiente letra.)*
 
 | Plataforma | Cómo ejecutar el benchmark | Cómo volver a PROD (obligatorio antes de empaquetar) |
 |---|---|---|
-| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.4.html` directo en el navegador (usa `notas_dev_u4_db` y `notas_dev_u4_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
-| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.4.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U4\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
-| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.4.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
+| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.5.html` directo en el navegador (usa `notas_dev_u5_db` y `notas_dev_u5_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
+| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.5.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U5\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
+| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.5.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **`v1.6.1` (Fase D.2) cerrada y subida a `origin/main` (`7155976`):** `fsLoad` `128.4 ms` (~6×), `webLoad` `105 ms`, apertura Macro `10S` `57–178 ms`, JS Heap limpio `3.4–5.7 MB`.
-- **Pendientes próximos:** revisión de **Merit** sobre **Fase D.3 (`v1.6.2`)** + verificación de estabilidad LRU (10 mapas × 3 vueltas en `index dev-U/index-DEV-U.4.html`), `git push` de `D.3` tras aprobación de Merit y usuario, luego **Fase E** (`.knts` binario/ZIP sin base64 para eliminar el pico de `336–472 MB`), pantalla de carga inicial y **B.4** («Abrir en app» en Android).
+- **`v1.6.2` (Fase D completa) y `v1.6.3` (Fase E `.knts` v3 ZIP) cerradas:** en `10S` Universitario Real (50 imgs), overhead base64 `+0.00 MB`, `empacar` `618–713 ms` (~3.3×) y `desempacar` `457–528 ms` (~3×) en Electron, pico post-`.knts` `-54 a -158 MB`, `36/36` tests Vitest en verde.
+- **Pendientes próximos:** pantalla de carga inicial (tras diseño del usuario) y **B.4** («Abrir en app» en Android).
 
 — Kai

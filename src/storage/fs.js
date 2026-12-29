@@ -1087,6 +1087,55 @@ export async function collectImgs(src, opts = {}) {
   return { imgs, miss, skip, tot };
 }
 
+const IMG_FILE_RE = /^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i;
+
+function decodeB64ToU8(b64Str) {
+  const bin = atob(String(b64Str || '').replace(/\s+/g, ''));
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+// Fase E.2: reads images one by one directly into binary Uint8Array (0 base64 batch retention in RAM)
+export async function collectImgsBin(src, opts = {}) {
+  const maxCount = opts.maxCount > 0 ? opts.maxCount : 200;
+  const maxTotal = opts.maxTotal > 0 ? opts.maxTotal : 45e6;
+  const maxSingle = opts.maxSingle > 0 ? opts.maxSingle : 8e6;
+  const imgsBin = new Map();
+  const seen = new Set();
+  let miss = 0, skip = 0, tot = 0, kept = 0;
+  const fs = getFS();
+  if (fs && S.FSOK) {
+    for (const p of ((src && src.projects) || [])) {
+      for (const f of allFolders(p)) {
+        if (f && f.kind === 'img' && IMG_FILE_RE.test(f.img) && !seen.has(f.img)) {
+          seen.add(f.img);
+          try {
+            const r = await fs.readFile({ path: ROOT + '/' + IMG + '/' + f.img, directory: S.DIR });
+            const d = r && r.data;
+            if (typeof d === 'string' && d.length > 0) {
+              const estBytes = Math.ceil((d.length * 3) / 4);
+              if (kept + 1 > maxCount || estBytes > maxSingle || tot + estBytes > maxTotal) {
+                skip++;
+              } else {
+                const u8 = decodeB64ToU8(d);
+                if (u8.byteLength > maxSingle || tot + u8.byteLength > maxTotal) {
+                  skip++;
+                } else {
+                  imgsBin.set(f.img, u8);
+                  tot += u8.byteLength;
+                  kept++;
+                }
+              }
+            } else miss++;
+          } catch (_) { miss++; }
+        }
+      }
+    }
+  }
+  return { imgsBin, miss, skip, tot };
+}
+
 function imgPick() {
   return new Promise(res => {
     const i = document.createElement('input');

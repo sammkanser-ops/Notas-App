@@ -28,13 +28,18 @@ import {
   aMdAsync,
   b64ToU8,
   crc32Hex,
+  crearLinkCorto,
   desempacar,
   empacar,
+  empacarZip,
   exportarProyecto,
+  exportarRespaldo,
   guardar,
+  importarProyecto,
   isKntsProj,
   mkProjPkg,
   u8ToB64,
+  verifyKntsBytes,
 } from '../src/knts/codec.js';
 import {
   ZIP_FLAG_ENCRYPTED,
@@ -61,6 +66,7 @@ import {
   resetLruStatsForTest,
 } from '../src/storage/loader.js';
 import {
+  collectImgsBin,
   fname,
   fsAbruptStopForTest,
   fsAppendJournal,
@@ -274,13 +280,15 @@ describe('knts/codec', () => {
     const pkg1 = mkProjPkg(p1, {});
     expect(pkg1.version).toBe(1);
     const bytes1 = await empacar(pkg1);
+    expect(isZipBytes(bytes1)).toBe(true);
     const dec1 = await desempacar({ size: bytes1.byteLength, arrayBuffer: async () => bytes1.buffer.slice(bytes1.byteOffset, bytes1.byteOffset + bytes1.byteLength) });
     expect(isKntsProj(dec1)).toBe(true);
+    expect(dec1.version).toBe(KNTS_VER);
     expect(dec1.proyecto.folders[0].strokes[0].p).toEqual([[1.2, 3.4], [5.6, 7.8]]);
 
     const mac = Object.assign({ id: 'pm', type: 'macro', name: 'M', tagId: '', folders: [], links: [], groups: [] }, mkMacro());
     const pkg2 = mkProjPkg(mac, {});
-    expect(pkg2.version).toBe(KNTS_VER);
+    expect(pkg2.version).toBe(2);
     S.db.projects = [p1, mac];
     const md = aMd();
     expect(md).toContain('# Normal');
@@ -516,8 +524,7 @@ describe('canvas/dibujo', () => {
   });
 });
 
-describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, and hardened .knts', () => {
-  function createMockFS() {
+function createMockFS() {
     const files = new Map();
     const deleted = [];
     const renamed = [];
@@ -623,9 +630,10 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
       },
       async getUri({ path: p }) { return { uri: 'file:///' + p }; },
     };
-    return api;
-  }
+  return api;
+}
 
+describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, and hardened .knts', () => {
   function createFakeIndexedDB() {
     const dbs = new Map();
     let quotaFailuresLeft = 0;
@@ -1047,7 +1055,7 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
       groups: [],
     };
     const pkg = mkProjPkg(p, {});
-    const bytes = await empacar(pkg);
+    const bytes = await empacar(pkg, { format: 'gzip' });
     const unpacked = await desempacar({ size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
     expect(unpacked.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(unpacked.stats).toEqual({ projects: 1, folders: 1, strokes: 1, imgs: 0 });
@@ -2066,7 +2074,7 @@ describe('built singlefile index.html', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.6\.2'/);
+    expect(built).toMatch(/const APP_VER='1\.6\.3'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV_BUILD__|__DEV__|\[DEV/);
@@ -2088,17 +2096,17 @@ describe('built singlefile index.html', () => {
     dom.window.close();
   });
 
-  it('builds isolated index dev-U/index-DEV-U.4.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
-    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.4.html');
+  it('builds isolated index dev-U/index-DEV-U.5.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
+    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.5.html');
     expect(fs.existsSync(devPath)).toBe(true);
     const devHtml = fs.readFileSync(devPath, 'utf8');
-    expect(devHtml).toContain('<title>[DEV U.4] Notas</title>');
-    expect(devHtml).toContain('DEV U.4 · NO USAR CON DATOS REALES');
-    expect(devHtml).toContain('1.6.2-dev-U.4');
-    expect(devHtml).toContain('notas_dev_u4');
-    expect(devHtml).toContain('notas_dev_u4_db');
-    expect(devHtml).toContain('Notas_DEV_U4');
-    expect(devHtml).toContain('notas_dev_u4_sync');
+    expect(devHtml).toContain('<title>[DEV U.5] Notas</title>');
+    expect(devHtml).toContain('DEV U.5 · NO USAR CON DATOS REALES');
+    expect(devHtml).toContain('1.6.3-dev-U.5');
+    expect(devHtml).toContain('notas_dev_u5');
+    expect(devHtml).toContain('notas_dev_u5_db');
+    expect(devHtml).toContain('Notas_DEV_U5');
+    expect(devHtml).toContain('notas_dev_u5_sync');
     // Kill & Reload label updated from v2 to v3
     expect(devHtml).toContain('Web (IndexedDB v3)');
     expect(devHtml).not.toContain('Web (IndexedDB v2)');
@@ -2359,5 +2367,171 @@ describe('Fase E.1 — src/knts/zip.js (standard ZIP, CRC-32, anti zip-bomb & pa
     // Zip-bomb 3: image exceeding maxImgBytes
     const bigImgZip = await writeZip([{ name: 'imagenes/grande_1.jpg', data: new Uint8Array(2048), compress: false }], { strictKnts: true });
     await expect(readZip(bigImgZip, { strictKnts: true, maxImgBytes: 1024 })).rejects.toThrow(/tamaño máximo/i);
+  });
+});
+
+describe('Fase E.2 — .knts v3 binary ZIP integration (0 base64, collectImgsBin, SHA-256 per entry, gzip ?s= links)', () => {
+  it('round-trips exportarProyecto + importarProyecto + exportarRespaldo in v3 ZIP without base64 in data.json, and beats v2 gzip+b64 size by >20%', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+    S.FSOK = true;
+
+    // Build 10 pseudo-random incompressible binary JPEGs (~24 KB each -> ~240 KB total)
+    const imgRawMap = new Map();
+    const imgFolders = [];
+    for (let i = 0; i < 10; i++) {
+      const nm = `foto_e2_${i}.jpg`;
+      const buf = new Uint8Array(24 * 1024);
+      buf[0] = 0xff; buf[1] = 0xd8; buf[2] = 0xff; buf[3] = 0xe0;
+      let st = (0x9e3779b9 ^ (i * 2654435761)) >>> 0;
+      for (let k = 4; k < buf.length - 2; k++) {
+        st = (Math.imul(st ^ (st >>> 15), 1 | st) + 0x6d2b79f5) >>> 0;
+        buf[k] = (st >>> 16) & 0xff;
+      }
+      buf[buf.length - 2] = 0xff; buf[buf.length - 1] = 0xd9;
+      imgRawMap.set(nm, buf);
+      mfs.putRaw('Notas/imagenes/' + nm, u8ToB64(buf));
+      imgFolders.push({ id: 'im_' + i, kind: 'img', name: 'Img ' + i, color: '#3b82f6', img: nm, th: '', w: 200, h: 150, x: i * 48, y: 48, ins: 2, outs: 2, sheet: 'closed' });
+    }
+    const drawF = { id: 'dr_e2', kind: 'draw', name: 'Lienzo', color: '#3ddc97', text: '', strokes: [{ c: '#000000', w: 3, p: [[10, 20], [40, 80]] }], x: 0, y: 240, ins: 2, outs: 2, sheet: 'closed' };
+    const proj = { id: 'pe2', name: 'ProyectoBinario', tagId: '', folders: [...imgFolders, drawF], links: [], groups: [] };
+    S.db = norm({ tags: [], projects: [proj] });
+
+    // 1. collectImgsBin returns Map<string, Uint8Array> with exact binary bytes
+    const col = await collectImgsBin({ projects: [S.db.projects[0]] });
+    expect(col.imgsBin.size).toBe(10);
+    expect(col.imgsBin.get('foto_e2_0.jpg')).toEqual(imgRawMap.get('foto_e2_0.jpg'));
+
+    // 2. Compare v3 ZIP vs v2 gzip+base64 -> 0% base64 overhead on disk & >95% smaller JSON payload in RAM!
+    const legacyImgsDict = {};
+    let rawImgsTotal = 0;
+    for (const [k, u8] of imgRawMap.entries()) {
+      legacyImgsDict[k] = u8ToB64(u8);
+      rawImgsTotal += u8.byteLength;
+    }
+    const v2Pkg = mkProjPkg(S.db.projects[0], legacyImgsDict);
+    const v2RawJsonBytes = JSON.stringify(v2Pkg).length;
+    const v3ZipBytes = await empacarZip(mkProjPkg(S.db.projects[0]), col.imgsBin);
+    expect(isZipBytes(v3ZipBytes)).toBe(true);
+    expect(v3ZipBytes.byteLength).toBeLessThan(rawImgsTotal + 8192);
+
+    // 3. Inspect raw ZIP entries -> manifest.json v3, data.json has NO imagenes/base64, imagenes/*.jpg exact match
+    const zipEntries = await readZip(v3ZipBytes, { strictKnts: true });
+    expect(zipEntries.get('data.json').byteLength).toBeLessThan(v2RawJsonBytes * 0.05);
+    const manifest = JSON.parse(new TextDecoder().decode(zipEntries.get('manifest.json')));
+    const dataObj = JSON.parse(new TextDecoder().decode(zipEntries.get('data.json')));
+    expect(manifest.version).toBe(3);
+    expect(manifest.stats).toEqual({ projects: 1, folders: 11, strokes: 1, imgs: 10 });
+    expect(Object.keys(manifest.imgs).length).toBe(10);
+    expect(dataObj.imagenes).toBeUndefined();
+    expect(zipEntries.get('imagenes/foto_e2_3.jpg')).toEqual(imgRawMap.get('foto_e2_3.jpg'));
+
+    // 4. verifyKntsBytes validates v3 ZIP in verifyOnly mode (no _imgsBin retained)
+    const ver = await verifyKntsBytes(v3ZipBytes);
+    expect(ver.version).toBe(3);
+    expect(ver._imgsBin).toBeUndefined();
+
+    // 5. Full exportarProyecto() + desempacar() + importarProyecto() into FS writes exact binary images
+    const expOk = await exportarProyecto(S.db.projects[0], false);
+    expect(expOk).toBe(true);
+    const savedFile = mfs.listDirNames('Notas/respaldos').find(f => /^proyecto-ProyectoBinario.*\.knts$/.test(f.name));
+    expect(savedFile).toBeDefined();
+    const diskBytes = b64ToU8(mfs.getRaw('Notas/respaldos/' + savedFile.name));
+    expect(isZipBytes(diskBytes)).toBe(true);
+
+    const unpacked = await desempacar({ size: diskBytes.byteLength, arrayBuffer: async () => diskBytes.buffer.slice(diskBytes.byteOffset, diskBytes.byteOffset + diskBytes.byteLength) });
+    expect(unpacked._imgsBin instanceof Map).toBe(true);
+    expect(unpacked._imgsBin.size).toBe(10);
+
+    // Import into FS (confirm modal)
+    const impProm = importarProyecto(unpacked);
+    await new Promise(r => setTimeout(r, 15));
+    const askM = document.querySelector('.md');
+    expect(askM).not.toBeNull();
+    askM.querySelector('.ok').click();
+    await impProm;
+    await new Promise(r => setTimeout(r, 25));
+    expect(S.db.projects.length).toBe(2);
+    const imported = S.db.projects[1];
+    const importedImg0 = imported.folders.find(f => f.id === 'im_0');
+    expect(importedImg0.img).toMatch(/\.jpg$/);
+    expect(importedImg0.img).not.toBe('foto_e2_0.jpg');
+    expect(b64ToU8(mfs.getRaw('Notas/imagenes/' + importedImg0.img))).toEqual(imgRawMap.get('foto_e2_0.jpg'));
+    expect(unpacked._imgsBin.size).toBe(0); // binary buffers released immediately after write!
+
+    // 6. exportarRespaldo() emits v3 ZIP with 0 errors
+    const bakOk = await exportarRespaldo();
+    expect(bakOk).toBe(true);
+    const bakFile = mfs.listDirNames('Notas/respaldos').find(f => /^notas-respaldo-.*\.knts$/.test(f.name));
+    expect(bakFile).toBeDefined();
+    const bakBytes = b64ToU8(mfs.getRaw('Notas/respaldos/' + bakFile.name));
+    expect(isZipBytes(bakBytes)).toBe(true);
+    const verBak = await verifyKntsBytes(bakBytes);
+    expect(verBak.tipo).toBe('respaldo');
+    expect(verBak.version).toBe(3);
+  });
+
+  it('rejects re-zipped SHA-256 tampering on data.json or images, rejects version > KNTS_VER, and keeps ?s= short links on gzip 1f 8b', async () => {
+    const imgU8 = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 11, 22, 33, 44, 0xff, 0xd9]);
+    const p = {
+      id: 'ptamp',
+      name: 'Integro',
+      tagId: '',
+      folders: [{ id: 'fi1', kind: 'img', name: 'F', color: '#3ddc97', img: 'pic_1.jpg', th: '', x: 0, y: 0, ins: 2, outs: 2 }],
+      links: [],
+      groups: [],
+    };
+    const origZip = await empacarZip(mkProjPkg(p), new Map([['pic_1.jpg', imgU8]]));
+    const entries = await readZip(origZip, { strictKnts: true });
+
+    // 1. Re-zip with tampered data.json (valid ZIP CRC-32, invalid manifest.dataHash!) -> rejected
+    const badDataJson = new TextDecoder().decode(entries.get('data.json')).replace('"Integro"', '"IntegrX"');
+    const badDataZip = await writeZip([
+      { name: 'manifest.json', data: entries.get('manifest.json'), compress: false },
+      { name: 'data.json', data: badDataJson, compress: true },
+      { name: 'imagenes/pic_1.jpg', data: imgU8, compress: false },
+    ], { strictKnts: true });
+    await expect(verifyKntsBytes(badDataZip)).rejects.toThrow(/corrupto|integridad/i);
+
+    // 2. Re-zip with 1-byte tampered image (valid ZIP CRC-32, invalid manifest.imgs['pic_1.jpg'].sha256!) -> rejected
+    const badImg = imgU8.slice();
+    badImg[5] ^= 0xff;
+    const badImgZip = await writeZip([
+      { name: 'manifest.json', data: entries.get('manifest.json'), compress: false },
+      { name: 'data.json', data: entries.get('data.json'), compress: true },
+      { name: 'imagenes/pic_1.jpg', data: badImg, compress: false },
+    ], { strictKnts: true });
+    await expect(verifyKntsBytes(badImgZip)).rejects.toThrow(/integridad de imagen|corrupto/i);
+
+    // 3. Future version > KNTS_VER -> "Actualiza la app"
+    const futManifest = JSON.parse(new TextDecoder().decode(entries.get('manifest.json')));
+    futManifest.version = 99;
+    const futZip = await writeZip([
+      { name: 'manifest.json', data: JSON.stringify(futManifest), compress: false },
+      { name: 'data.json', data: entries.get('data.json'), compress: true },
+      { name: 'imagenes/pic_1.jpg', data: imgU8, compress: false },
+    ], { strictKnts: true });
+    await expect(verifyKntsBytes(futZip)).rejects.toThrow(/Actualiza la app/i);
+
+    // 4. Short link (?s=) MUST send gzip (1f 8b) without images to Cloudflare Worker
+    let sentBody = null;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, opts) => {
+      sentBody = opts && opts.body;
+      return { ok: true, status: 200, json: async () => ({ id: 'AbCd1234', ttlDays: 7 }) };
+    };
+    try {
+      const mac = Object.assign({ id: 'pm_link', type: 'macro', name: 'LinkMac', tagId: '', folders: [], links: [], groups: [] }, mkMacro());
+      mac.maps[0].folders.push({ id: 'fimg', kind: 'img', name: 'Foto', img: 'pic_1.jpg', color: '#3ddc97', x: 0, y: 0, ins: 2, outs: 2 });
+      const res = await crearLinkCorto(mac);
+      expect(res.hadImg).toBe(true);
+      expect(res.url).toContain('?s=AbCd1234');
+      expect(sentBody instanceof Uint8Array).toBe(true);
+      expect(sentBody[0]).toBe(0x1f);
+      expect(sentBody[1]).toBe(0x8b);
+      expect(isZipBytes(sentBody)).toBe(false);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });

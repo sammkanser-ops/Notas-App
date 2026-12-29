@@ -1,15 +1,15 @@
 const _IS_DEV = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__;
-export const DEV_VER = 'U.4';
-export const K = _IS_DEV ? 'notas_dev_u4' : 'notas_v1';
-export const ROOT = _IS_DEV ? 'Notas_DEV_U4' : 'Notas';
-export const IDB_NAME = _IS_DEV ? 'notas_dev_u4_db' : 'notas_db_v1';
-export const SYNC_CH = _IS_DEV ? 'notas_dev_u4_sync' : 'notas_v1_sync';
+export const DEV_VER = 'U.5';
+export const K = _IS_DEV ? 'notas_dev_u5' : 'notas_v1';
+export const ROOT = _IS_DEV ? 'Notas_DEV_U5' : 'Notas';
+export const IDB_NAME = _IS_DEV ? 'notas_dev_u5_db' : 'notas_db_v1';
+export const SYNC_CH = _IS_DEV ? 'notas_dev_u5_sync' : 'notas_v1_sync';
 export const IMG = 'imagenes';
-const PROD_APP_VER = '1.6.2';
+const PROD_APP_VER = '1.6.3';
 export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-' + DEV_VER : PROD_APP_VER;
 export const PATCH = [
-  'Caché LRU automática (Fase D.3) para Macroproyectos: descarga automáticamente mapas y lienzos inactivos para mantener la memoria estable en equipos de gama baja, sin expulsar nunca hojas abiertas ni cambios sin guardar.',
-  'Cierre completo de la Fase D: partes en disco/IDB v3, carga perezosa de manifiestos y límite de memoria por dispositivo.',
+  'Nuevo formato .knts v3 (ZIP binario sin base64): exportaciones y respaldos hasta 30% más livianos, mucho más rápidos y sin picos de memoria en proyectos con muchas imágenes.',
+  '100% retrocompatible con archivos .knts v1/v2 y .json antiguos; los links cortos (?s=) mantienen compatibilidad completa.',
 ];
 
 // Fase D.3 — Límites LRU de mapas y lienzos cargados simultáneamente en RAM por Macro
@@ -26,7 +26,7 @@ export const isCompactLruDevice = () => {
 export const getMaxMapsMem = () => (isCompactLruDevice() ? MAX_MAPS_MEM_MOBILE : MAX_MAPS_MEM_PC);
 export const getMaxDrawsMem = () => (isCompactLruDevice() ? MAX_DRAWS_MEM_MOBILE : MAX_DRAWS_MEM_PC);
 
-export const KNTS_VER = 2;
+export const KNTS_VER = 3;
 export const MAX_KNTS_READ = 65 * 1024 * 1024;
 export const MAX_PROJ_IMG = 50;
 export const MAX_PROJ_BYTES = 20 * 1024 * 1024;

@@ -24,9 +24,9 @@ import { applyTheme } from '../core/color.js';
 import { allFolders, norm, tag } from '../core/model.js';
 import { hideBusy, showBusy, withBusy } from '../storage/busy.js';
 import { save } from '../storage/web.js';
-import { collectImgs, fsMk, fsRename, fsWriteAtomic, webImgNote } from '../storage/fs.js';
+import { collectImgs, collectImgsBin, fsMk, fsRename, fsWriteAtomic, webImgNote } from '../storage/fs.js';
 import { hydrateDbFullClone, hydrateProjectFullClone } from '../storage/loader.js';
-import { crc32Num } from './zip.js';
+import { ZIP_IMG_NAME_RE, crc32Num, isZipBytes, readZip, writeZip } from './zip.js';
 
 export const isV2Proj = p => !!(p && (p.type === 'matrix' || p.type === 'macro'));
 export const kntsVerFor = p => (isV2Proj(p) ? 2 : 1);
@@ -100,7 +100,7 @@ async function signPayloadBytes(u8) {
   return { hashAlg: 'sha256', sha256: await sha256Hex(u8) };
 }
 
-export function calcKntsStats(pkg) {
+export function calcKntsStats(pkg, imgCountOverride = null) {
   if (!pkg || typeof pkg !== 'object') return { projects: 0, folders: 0, strokes: 0, imgs: 0 };
   const projs = pkg.tipo === 'proyecto' && pkg.proyecto && typeof pkg.proyecto === 'object'
     ? [pkg.proyecto]
@@ -119,7 +119,11 @@ export function calcKntsStats(pkg) {
       }
     }
   }
-  const imgs = pkg.imagenes && typeof pkg.imagenes === 'object' ? Object.keys(pkg.imagenes).length : 0;
+  const imgs = typeof imgCountOverride === 'number'
+    ? imgCountOverride
+    : (pkg._imgsBin instanceof Map
+      ? pkg._imgsBin.size
+      : (pkg.imagenes && typeof pkg.imagenes === 'object' ? Object.keys(pkg.imagenes).length : 0));
   return { projects: projs.length, folders, strokes, imgs };
 }
 
@@ -128,6 +132,7 @@ function stripIntegrityFields(obj) {
   delete copy.sha256;
   delete copy.crc32;
   delete copy.hashAlg;
+  delete copy._imgsBin;
   return copy;
 }
 
@@ -260,10 +265,112 @@ async function readLim(stream, maxBytes) {
   return out;
 }
 
-export async function empacar(obj) {
+function normalizeImgsBinInput(obj, imgsBinOpt) {
+  const out = new Map();
+  const addEntry = (name, val) => {
+    if (!ZIP_IMG_NAME_RE.test(String(name || ''))) return;
+    if (val instanceof Uint8Array) out.set(name, val);
+    else if (val instanceof ArrayBuffer) out.set(name, new Uint8Array(val));
+    else if (typeof val === 'string' && val.length > 0) out.set(name, b64ToU8(val));
+  };
+  if (imgsBinOpt instanceof Map) {
+    for (const [k, v] of imgsBinOpt.entries()) addEntry(k, v);
+    return out;
+  }
+  if (imgsBinOpt && typeof imgsBinOpt === 'object') {
+    for (const [k, v] of Object.entries(imgsBinOpt)) addEntry(k, v);
+    return out;
+  }
+  if (obj && obj._imgsBin instanceof Map) {
+    for (const [k, v] of obj._imgsBin.entries()) addEntry(k, v);
+    return out;
+  }
+  if (obj && obj.imagenes && typeof obj.imagenes === 'object') {
+    for (const [k, v] of Object.entries(obj.imagenes)) addEntry(k, v);
+  }
+  return out;
+}
+
+function validateStatsPostNorm(d, imgCount, opts) {
+  if (!d || typeof d !== 'object' || !d.stats || typeof d.stats !== 'object') return;
+  // Normalize decoded fresh object in place without JSON.parse(JSON.stringify) cloning!
+  let probe = null;
+  if (d.tipo === 'proyecto' && d.proyecto && typeof d.proyecto === 'object') {
+    probe = norm({ tags: [], projects: [d.proyecto] });
+    if (probe && probe.projects[0]) d.proyecto = probe.projects[0];
+  } else if (Array.isArray(d.projects)) {
+    probe = norm({ tags: Array.isArray(d.tags) ? d.tags : [], projects: d.projects });
+    if (probe) {
+      d.projects = probe.projects;
+      if (Array.isArray(d.tags)) d.tags = probe.tags;
+    }
+  }
+  if (!probe) return;
+  const actual = calcKntsStats({ tipo: 'respaldo', projects: probe.projects }, imgCount);
+  const exp = d.stats;
+  const diffs = [];
+  if (typeof exp.projects === 'number' && actual.projects !== exp.projects) diffs.push('proyectos ' + actual.projects + '/' + exp.projects);
+  if (typeof exp.folders === 'number' && actual.folders !== exp.folders) diffs.push('carpetas ' + actual.folders + '/' + exp.folders);
+  if (typeof exp.strokes === 'number' && actual.strokes !== exp.strokes) diffs.push('trazos ' + actual.strokes + '/' + exp.strokes);
+  if (typeof exp.imgs === 'number' && actual.imgs !== exp.imgs) diffs.push('imágenes ' + actual.imgs + '/' + exp.imgs);
+  if (diffs.length) {
+    d._statsDiff = { expected: exp, actual, diffs };
+    if (opts && opts.strictStats) {
+      throw new Error('Discrepancia en datos verificados (' + diffs.join(', ') + ')');
+    }
+    if (!(opts && opts.silent)) {
+      aviso('Atención: discrepancia de datos en el archivo (' + diffs.join(', ') + ')');
+    }
+  }
+}
+
+// Fase E.2: .knts v3 binary ZIP packer (0 base64 in JSON, 0 double-stringify, STORE for images, DEFLATE for data.json)
+export async function empacarZip(obj, imgsBinOpt = null) {
+  if (!obj || typeof obj !== 'object') throw new Error('Paquete .knts inválido');
+  const imgsMap = normalizeImgsBinInput(obj, imgsBinOpt);
+  const dataObj = stripIntegrityFields(obj);
+  delete dataObj.imagenes;
+  delete dataObj.stats;
+  delete dataObj._statsDiff;
+  dataObj.formato = 'knts';
+  dataObj.version = KNTS_VER;
+
+  const stats = calcKntsStats(dataObj, imgsMap.size);
+  const dataBytes = new TextEncoder().encode(JSON.stringify(dataObj));
+  if (dataBytes.byteLength > MAX_KNTS_READ) {
+    throw new Error('El archivo es demasiado grande');
+  }
+  const dataHash = await sha256Hex(dataBytes);
+  const imgMeta = {};
+  const imgEntries = [];
+  for (const [nm, u8] of imgsMap.entries()) {
+    imgMeta[nm] = { bytes: u8.byteLength, sha256: await sha256Hex(u8) };
+    imgEntries.push({ name: 'imagenes/' + nm, data: u8, compress: false });
+  }
+  const manifestObj = {
+    formato: 'knts',
+    version: KNTS_VER,
+    tipo: dataObj.tipo || 'respaldo',
+    hashAlg: 'sha256',
+    stats,
+    dataHash,
+    imgs: imgMeta,
+  };
+  return writeZip([
+    { name: 'manifest.json', data: JSON.stringify(manifestObj), compress: false },
+    { name: 'data.json', data: dataBytes, compress: true },
+    ...imgEntries,
+  ], { strictKnts: true });
+}
+
+export async function empacar(obj, opts = {}) {
+  const forceGzip = !!(opts && opts.format === 'gzip');
+  if (!forceGzip && obj && typeof obj === 'object' && obj.formato === 'knts') {
+    return empacarZip(obj, opts && opts.imgsBin ? opts.imgsBin : null);
+  }
   let toPack = obj;
   if (obj && typeof obj === 'object' && obj.formato === 'knts') {
-    const base = JSON.parse(JSON.stringify(stripIntegrityFields(obj)));
+    const base = stripIntegrityFields(obj);
     base.stats = calcKntsStats(base);
     const canonBytes = new TextEncoder().encode(JSON.stringify(base));
     if (canonBytes.byteLength > MAX_KNTS_READ) {
@@ -288,6 +395,79 @@ export async function empacar(obj) {
   return res;
 }
 
+async function desempacarZip(u8, maxBytes, opts) {
+  const verifyOnly = !!(opts && opts.verifyOnly);
+  const td = new TextDecoder();
+  let manifestBytes = null;
+  let dataBytes = null;
+  const seenImgs = new Map();
+  const imgsBin = verifyOnly ? null : new Map();
+
+  await readZip(u8, {
+    strictKnts: true,
+    maxEntryBytes: maxBytes,
+    onEntry: async (name, bytes) => {
+      if (name === 'manifest.json') {
+        manifestBytes = bytes;
+      } else if (name === 'data.json') {
+        dataBytes = bytes;
+      } else if (name.startsWith('imagenes/')) {
+        const imgName = name.slice(9);
+        const h = await sha256Hex(bytes);
+        seenImgs.set(imgName, { bytes: bytes.byteLength, sha256: h });
+        if (imgsBin) imgsBin.set(imgName, bytes);
+      }
+    },
+  });
+
+  if (!manifestBytes || !dataBytes) {
+    throw new Error('El archivo .knts está corrupto o incompleto (faltan manifest.json o data.json)');
+  }
+  let manifest;
+  try { manifest = JSON.parse(td.decode(manifestBytes)); }
+  catch (_) { throw new Error('El archivo .knts está dañado (manifest.json inválido)'); }
+  if (!manifest || manifest.formato !== 'knts' || typeof manifest.version !== 'number') {
+    throw new Error('El archivo .knts no es válido');
+  }
+  if (manifest.version > KNTS_VER) {
+    throw new Error('Actualiza la app para abrir este archivo');
+  }
+  const expDataHash = String(manifest.dataHash || '').toLowerCase();
+  const actDataHash = (await sha256Hex(dataBytes)).toLowerCase();
+  if (!expDataHash || actDataHash !== expDataHash) {
+    throw new Error('El archivo .knts está corrupto o incompleto (hash de integridad inválido)');
+  }
+
+  const expImgs = manifest.imgs && typeof manifest.imgs === 'object' ? manifest.imgs : {};
+  const expImgKeys = Object.keys(expImgs);
+  if (seenImgs.size !== expImgKeys.length) {
+    throw new Error('El archivo .knts está corrupto o incompleto (conteo de imágenes inconsistente)');
+  }
+  for (const imgName of expImgKeys) {
+    const meta = expImgs[imgName];
+    const got = seenImgs.get(imgName);
+    if (!meta || !got || got.bytes !== meta.bytes || got.sha256.toLowerCase() !== String(meta.sha256 || '').toLowerCase()) {
+      throw new Error('El archivo .knts está corrupto o incompleto (integridad de imagen inválida: ' + imgName + ')');
+    }
+  }
+
+  let d;
+  try { d = JSON.parse(td.decode(dataBytes)); }
+  catch (_) { throw new Error('El archivo está dañado o no es válido'); }
+  if (!d || typeof d !== 'object') throw new Error('El archivo está dañado o no es válido');
+
+  decObj(d);
+  d.formato = 'knts';
+  d.version = manifest.version;
+  d.hashAlg = 'sha256';
+  d.sha256 = expDataHash;
+  if (manifest.stats && typeof manifest.stats === 'object') d.stats = manifest.stats;
+  if (imgsBin) d._imgsBin = imgsBin;
+
+  validateStatsPostNorm(d, seenImgs.size, opts);
+  return d;
+}
+
 export async function desempacar(file, maxBytes = MAX_KNTS_READ, opts = {}) {
   const buf = file.arrayBuffer
     ? await file.arrayBuffer()
@@ -298,6 +478,9 @@ export async function desempacar(file, maxBytes = MAX_KNTS_READ, opts = {}) {
       r.readAsArrayBuffer(file);
     });
   const u8 = new Uint8Array(buf);
+  if (isZipBytes(u8)) {
+    return desempacarZip(u8, maxBytes, opts);
+  }
   let txt = '';
   if (u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b) {
     if (typeof DecompressionStream !== 'function') throw new Error('Navegador sin soporte para descomprimir .knts');
@@ -330,46 +513,15 @@ export async function desempacar(file, maxBytes = MAX_KNTS_READ, opts = {}) {
   }
 
   decObj(d);
-
-  // Compare stats after norm() to detect any silent drops
-  if (d && typeof d === 'object' && d.stats && typeof d.stats === 'object') {
-    let probe = null;
-    if (d.tipo === 'proyecto' && d.proyecto && typeof d.proyecto === 'object') {
-      probe = norm({ tags: [], projects: [JSON.parse(JSON.stringify(d.proyecto))] });
-    } else if (Array.isArray(d.projects)) {
-      probe = norm({ tags: [], projects: JSON.parse(JSON.stringify(d.projects)) });
-    }
-    if (probe) {
-      const actual = calcKntsStats({
-        tipo: 'respaldo',
-        projects: probe.projects,
-        imagenes: d.imagenes,
-      });
-      const exp = d.stats;
-      const diffs = [];
-      if (typeof exp.projects === 'number' && actual.projects !== exp.projects) diffs.push('proyectos ' + actual.projects + '/' + exp.projects);
-      if (typeof exp.folders === 'number' && actual.folders !== exp.folders) diffs.push('carpetas ' + actual.folders + '/' + exp.folders);
-      if (typeof exp.strokes === 'number' && actual.strokes !== exp.strokes) diffs.push('trazos ' + actual.strokes + '/' + exp.strokes);
-      if (typeof exp.imgs === 'number' && actual.imgs !== exp.imgs) diffs.push('imágenes ' + actual.imgs + '/' + exp.imgs);
-      if (diffs.length) {
-        d._statsDiff = { expected: exp, actual, diffs };
-        if (opts && opts.strictStats) {
-          throw new Error('Discrepancia en datos verificados (' + diffs.join(', ') + ')');
-        }
-        if (!(opts && opts.silent)) {
-          aviso('Atención: discrepancia de datos en el archivo (' + diffs.join(', ') + ')');
-        }
-      }
-    }
-  }
-
+  const legacyImgCnt = d && d.imagenes && typeof d.imagenes === 'object' ? Object.keys(d.imagenes).length : 0;
+  validateStatsPostNorm(d, legacyImgCnt, opts);
   return d;
 }
 
 export async function verifyKntsBytes(u8) {
   if (!(u8 instanceof Uint8Array) || !u8.byteLength) throw new Error('Archivo .knts vacío');
   const slice = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-  return desempacar({ size: u8.byteLength, arrayBuffer: async () => slice }, MAX_KNTS_READ, { strictStats: true, silent: true });
+  return desempacar({ size: u8.byteLength, arrayBuffer: async () => slice }, MAX_KNTS_READ, { strictStats: true, silent: true, verifyOnly: true });
 }
 
 export async function guardar(name, data, opts) {
@@ -563,22 +715,24 @@ export async function exportarProyecto(p, share = true) {
   const maxBytes = isMac ? MAX_MACRO_BYTES : MAX_PROJ_BYTES;
   const fsAllP = allFolders(fullP);
   const hasImg = fsAllP.some(f => f && f.kind === 'img');
-  const { imgs, miss, skip } = await collectImgs({ projects: [fullP] }, { maxCount: maxImg, maxTotal: maxBytes });
+  const { imgsBin, miss, skip } = await collectImgsBin({ projects: [fullP] }, { maxCount: maxImg, maxTotal: maxBytes });
   if (skip > 0) {
     const ok = await confirmImgOmission(skip, miss, share ? 'Preparando archivo…' : 'Exportando proyecto…');
-    if (!ok) return false;
+    if (!ok) { imgsBin.clear(); return false; }
   }
-  const pkg = mkProjPkg(fullP, imgs);
-  if (new Blob([JSON.stringify(pkg)]).size > maxBytes) {
-    aviso('No se puede exportar: el archivo supera los ' + Math.round(maxBytes / (1024 * 1024)) + ' MB');
-    return false;
-  }
+  const pkg = mkProjPkg(fullP);
   const snm = String(fullP.name || 'proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 40) || 'proyecto';
   let bytes;
   try {
-    bytes = await empacar(pkg);
+    bytes = await empacar(pkg, { format: 'zip', imgsBin });
   } catch (e) {
     aviso('No se pudo empacar el proyecto: ' + msg(e));
+    return false;
+  } finally {
+    imgsBin.clear();
+  }
+  if (bytes.byteLength > maxBytes) {
+    aviso('No se puede exportar: el archivo supera los ' + Math.round(maxBytes / (1024 * 1024)) + ' MB');
     return false;
   }
   const saved = await guardar('proyecto-' + snm + '-' + hoy() + '.knts', bytes, { share: !!share, title: fullP.name });
@@ -591,20 +745,21 @@ export async function exportarProyecto(p, share = true) {
 export async function exportarRespaldo() {
   const fs = getFS();
   const fullDb = await hydrateDbFullClone(S.db);
-  const { imgs, miss, skip } = await collectImgs(fullDb, { maxCount: 200, maxTotal: 45e6 });
+  const { imgsBin, miss, skip } = await collectImgsBin(fullDb, { maxCount: 200, maxTotal: 45e6 });
   if (skip > 0) {
     const ok = await confirmImgOmission(skip, miss, 'Exportando respaldo…');
-    if (!ok) return false;
+    if (!ok) { imgsBin.clear(); return false; }
   }
-  const hasI = Object.keys(imgs).length > 0;
   const hasImgNode = fullDb.projects.some(p => allFolders(p).some(f => f && f.kind === 'img'));
-  const pkg = Object.assign({ formato: 'knts', version: fullDb.projects.some(isV2Proj) ? 2 : 1, tipo: 'respaldo' }, encDb(fullDb), hasI ? { imagenes: imgs } : {});
+  const pkg = Object.assign({ formato: 'knts', version: KNTS_VER, tipo: 'respaldo' }, encDb(fullDb));
   let bytes;
   try {
-    bytes = await empacar(pkg);
+    bytes = await empacar(pkg, { format: 'zip', imgsBin });
   } catch (e) {
     aviso('No se pudo generar el respaldo: ' + msg(e));
     return false;
+  } finally {
+    imgsBin.clear();
   }
   const saved = await guardar('notas-respaldo-' + hoy() + '.knts', bytes);
   if (!saved) return false;
@@ -618,6 +773,7 @@ export async function exportarRespaldo() {
 
 export function restaurarRespaldo(d, btn) {
   const imIn = d.imagenes && typeof d.imagenes === 'object' ? d.imagenes : null;
+  const imBin = d._imgsBin instanceof Map ? d._imgsBin : null;
   ask(
     'Se reemplazarán tus datos actuales por el respaldo (' + d.projects.length + ' proyectos). Se guarda una copia de lo actual por si acaso.',
     () => withBusy('Restaurando respaldo…', async () => {
@@ -652,24 +808,34 @@ export function restaurarRespaldo(d, btn) {
       const nd = norm(d);
       let miss = 0;
       const hasImg = nd.projects.some(p => allFolders(p).some(fo => fo && fo.kind === 'img'));
-      if (fs && S.FSOK && imIn) {
+      if (fs && S.FSOK && (imBin || imIn)) {
         await fsMk(ROOT + '/' + IMG, S.DIR);
         const done = new Set();
         for (const p of nd.projects) {
           for (const fo of allFolders(p)) {
             if (fo.kind === 'img' && fo.img && !done.has(fo.img)) {
               done.add(fo.img);
-              const b = imIn[fo.img];
-              if (typeof b === 'string' && b.length > 0 && b.length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(b)) {
-                try { await fsWriteAtomic(ROOT + '/' + IMG + '/' + fo.img, b, S.DIR, ''); S.imc.delete(fo.img); }
-                catch (_) { miss++; }
+              const u8 = imBin ? imBin.get(fo.img) : null;
+              if (u8 instanceof Uint8Array && u8.byteLength > 0 && u8.byteLength <= 8 * 1024 * 1024) {
+                try {
+                  await fsWriteAtomic(ROOT + '/' + IMG + '/' + fo.img, u8ToB64(u8), S.DIR, '');
+                  S.imc.delete(fo.img);
+                } catch (_) { miss++; }
+                imBin.delete(fo.img);
               } else {
-                try { await fs.readFile({ path: ROOT + '/' + IMG + '/' + fo.img, directory: S.DIR }); }
-                catch (_) { miss++; }
+                const b = imIn && imIn[fo.img];
+                if (typeof b === 'string' && b.length > 0 && b.length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(b)) {
+                  try { await fsWriteAtomic(ROOT + '/' + IMG + '/' + fo.img, b, S.DIR, ''); S.imc.delete(fo.img); }
+                  catch (_) { miss++; }
+                } else {
+                  try { await fs.readFile({ path: ROOT + '/' + IMG + '/' + fo.img, directory: S.DIR }); }
+                  catch (_) { miss++; }
+                }
               }
             }
           }
         }
+        if (imBin) imBin.clear();
       }
       S.imgKeep = true;
       S.db = nd;
@@ -691,11 +857,13 @@ export async function importarProyecto(d) {
   if (d && d.tipo === 'respaldo') { aviso('Ese archivo es un respaldo completo; usa "Cargar respaldo"'); return; }
   if (!isKntsProj(d) || !d.proyecto || typeof d.proyecto !== 'object' || !Array.isArray(d.proyecto.folders)) { aviso('El archivo no es un proyecto válido'); return; }
   const imIn = d.imagenes && typeof d.imagenes === 'object' ? d.imagenes : {};
+  const imBin = d._imgsBin instanceof Map ? d._imgsBin : null;
+  const totalImCount = imBin ? imBin.size : Object.keys(imIn).length;
   const maxImg = d.proyecto.type === 'macro' ? MAX_MACRO_IMG : MAX_PROJ_IMG;
-  if (Object.keys(imIn).length > maxImg) { aviso('Demasiadas imágenes en el archivo (máx. ' + maxImg + ')'); return; }
+  if (totalImCount > maxImg) { aviso('Demasiadas imágenes en el archivo (máx. ' + maxImg + ')'); return; }
   const rawTg = d.etiqueta && typeof d.etiqueta === 'object' ? d.etiqueta : null;
   let n;
-  try { n = norm({ tags: rawTg ? [{ id: '_t', name: rawTg.name, color: rawTg.color }] : [], projects: [JSON.parse(JSON.stringify(d.proyecto))] }); }
+  try { n = norm({ tags: rawTg ? [{ id: '_t', name: rawTg.name, color: rawTg.color }] : [], projects: [d.proyecto] }); }
   catch (_) { aviso('El archivo no es un proyecto válido'); return; }
   const np = n.projects[0];
   if (!np) { aviso('No se pudo leer el proyecto'); return; }
@@ -717,20 +885,34 @@ export async function importarProyecto(d) {
       for (const f of fsAllP) {
         if (f.kind === 'img') {
           if (f.img) {
-            const b = imIn[f.img];
-            if (typeof b === 'string' && b.length > 0 && b.length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(b)) {
-              let nn = remap.get(f.img);
-              if (!nn) {
-                nn = uid() + uid() + '.jpg';
-                try { await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, b, S.DIR, ''); remap.set(f.img, nn); }
-                catch (_) { nn = ''; }
-              }
+            const existing = remap.get(f.img);
+            if (existing) { f.img = existing; continue; }
+            const extMatch = String(f.img).match(/\.(jpg|jpeg|png|webp)$/i);
+            const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
+            const u8 = imBin ? imBin.get(f.img) : null;
+            if (u8 instanceof Uint8Array && u8.byteLength > 0 && u8.byteLength <= 8 * 1024 * 1024) {
+              let nn = uid() + uid() + ext;
+              try {
+                await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, u8ToB64(u8), S.DIR, '');
+                remap.set(f.img, nn);
+              } catch (_) { nn = ''; }
+              imBin.delete(f.img);
               f.img = nn;
               if (!nn) miss++;
-            } else { f.img = ''; miss++; }
+            } else {
+              const b = imIn[f.img];
+              if (typeof b === 'string' && b.length > 0 && b.length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(b)) {
+                let nn = uid() + uid() + ext;
+                try { await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, b, S.DIR, ''); remap.set(f.img, nn); }
+                catch (_) { nn = ''; }
+                f.img = nn;
+                if (!nn) miss++;
+              } else { f.img = ''; miss++; }
+            }
           } else miss++;
         }
       }
+      if (imBin) imBin.clear();
     }
     S.db.projects.push(np);
     S.wbMetaDirty = true;
@@ -775,7 +957,8 @@ export async function crearLinkCorto(p) {
   const fullP = await hydrateProjectFullClone(p);
   const { pc, hadImg } = stripImgs(fullP);
   const pkg = mkProjPkg(pc);
-  const bytes = await empacar(pkg);
+  // Short links MUST stay gzip (1f 8b, version 1/2, no images) for Cloudflare Worker notas-links
+  const bytes = await empacar(pkg, { format: 'gzip' });
   if (!(bytes && bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b)) throw new Error('Navegador sin soporte para comprimir links');
   if (bytes.byteLength > SHARE_MAX_BYTES) throw Object.assign(new Error('El proyecto supera el límite de 5 MB para link; usa "Compartir archivo (.knts)"'), { tooBig: true });
   const ac = typeof AbortController === 'function' ? new AbortController() : null;

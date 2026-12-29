@@ -5,10 +5,10 @@ import { APP_VER, DEF_PEN, DEF_TAG, DEV_VER, IDB_NAME, IMG, K, ROOT, S, SYNC_CH,
 import { aviso, copiarTexto } from '../core/dom.js';
 import { mkMacro, mkMap, mkMatrix, norm } from '../core/model.js';
 import { buildJournalEntry } from '../storage/journal.js';
-import { collectImgs, fname, fsAbruptStopForTest, fsAppendJournal, fsFlush, fsLoad, fsMk, fsWriteAtomic, jname } from '../storage/fs.js';
-import { getLruStats, hydrateProjectFullClone, resetLruStatsForTest } from '../storage/loader.js';
+import { collectImgsBin, fname, fsAbruptStopForTest, fsAppendJournal, fsFlush, fsLoad, fsMk, fsWriteAtomic, jname } from '../storage/fs.js';
+import { getLruStats, hydrateDbFullClone, hydrateProjectFullClone, resetLruStatsForTest } from '../storage/loader.js';
 import { devGetWebMemStats, save, saveStrokeOp, webAbruptStopForTest, webFlush, webLoad } from '../storage/web.js';
-import { desempacar, empacar, encDb, mkProjPkg, verifyKntsBytes } from '../knts/codec.js';
+import { b64ToU8, desempacar, empacar, encDb, mkProjPkg, verifyKntsBytes } from '../knts/codec.js';
 import { tf } from '../map/engine.js';
 import { mxSwitchMap } from '../matrix/matrix.js';
 import { menu, openP } from '../ui/menu.js';
@@ -1096,32 +1096,39 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const editBytes = editC && editC.bytes ? editC.bytes : macroJsonBytes;
   const editRewrittenPct = macroJsonBytes > 0 ? (editBytes / macroJsonBytes) * 100 : 100;
 
-  // Metric 5: Export / import .knts hydrating on the fly without pinning parts in RAM
-  step('Métrica 5/7: Exportar / importar .knts con imágenes…');
+  // Metric 5: Export / import .knts v3 ZIP hydrating on the fly without base64 or pinning parts in RAM
+  step('Métrica 5/7: Exportar / importar .knts v3 ZIP binario con imágenes…');
   await nextFrame();
   const fullForExport = await hydrateProjectFullClone(coldMac);
-  let imgsForPkg = gen.imgsDict;
-  let imgSourceNote = 'diccionario sintético en RAM (Web)';
+  let imgsBin = new Map();
+  let imgSourceNote = 'Uint8Array en RAM (Web)';
   if (fs && S.FSOK) {
-    const col = await collectImgs({ projects: [fullForExport] }, { maxCount: 150, maxTotal: 45e6 });
-    imgsForPkg = col.imgs;
-    imgSourceNote = 'disco real (collectImgs FS)';
+    const col = await collectImgsBin({ projects: [fullForExport] }, { maxCount: 150, maxTotal: 45e6 });
+    imgsBin = col.imgsBin;
+    imgSourceNote = 'disco real (collectImgsBin FS)';
+  } else {
+    for (const [k, b64Str] of Object.entries(gen.imgsDict)) {
+      imgsBin.set(k, b64ToU8(b64Str));
+    }
   }
-  let b64ImgBytes = 0;
-  for (const v of Object.values(imgsForPkg)) b64ImgBytes += v.length;
-  const rawImgBytes = Math.round(b64ImgBytes * 0.75);
-  const pkg = mkProjPkg(fullForExport, imgsForPkg);
+  const imgCount = imgsBin.size;
+  let rawImgBytes = 0;
+  for (const u8 of imgsBin.values()) rawImgBytes += u8.byteLength;
+  const b64ImgBytes = rawImgBytes; // 0 base64 overhead in .knts v3 ZIP!
+  const pkg = mkProjPkg(fullForExport);
   const tPack0 = performance.now();
-  const kntsBytesArr = await empacar(pkg);
+  const kntsBytesArr = await empacar(pkg, { format: 'zip', imgsBin });
   const kntsPackMs = performance.now() - tPack0;
+  imgsBin.clear();
   const kntsBytes = kntsBytesArr.byteLength;
   const tUnp0 = performance.now();
-  await desempacar(
+  const unpRes = await desempacar(
     { size: kntsBytes, arrayBuffer: async () => kntsBytesArr.buffer.slice(kntsBytesArr.byteOffset, kntsBytesArr.byteOffset + kntsBytes) },
     65 * 1024 * 1024,
     { silent: true },
   );
   const kntsUnpackMs = performance.now() - tUnp0;
+  if (unpRes && unpRes._imgsBin instanceof Map) unpRes._imgsBin.clear();
 
   // Metric 6: Post-.knts peak heap (separated from clean lazy/LRU heap)
   step('Métrica 6/7: Presupuesto de memoria (Heap limpio vs post-.knts)…');
@@ -1160,7 +1167,7 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
     totalNodes: gen.summary.totalNodes,
     totalCables: gen.summary.totalCables,
     totalStrokes: gen.summary.totalStrokes,
-    imgCount: Object.keys(imgsForPkg).length,
+    imgCount,
     imgSourceNote,
     openMacroMs,
     switchAvgMs: jumpStats.avg,
@@ -1199,10 +1206,10 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
 async function runKntsBench() {
   const target = S.cur;
   const pkg = target
-    ? mkProjPkg(target, {})
-    : Object.assign({ formato: 'knts', version: 2, tipo: 'respaldo' }, encDb(S.db));
+    ? mkProjPkg(await hydrateProjectFullClone(target))
+    : Object.assign({ formato: 'knts', version: 3, tipo: 'respaldo' }, encDb(await hydrateDbFullClone(S.db)));
   const t0 = performance.now();
-  const bytes = await empacar(pkg);
+  const bytes = await empacar(pkg, { format: 'zip' });
   const packMs = performance.now() - t0;
   const tv = performance.now();
   await verifyKntsBytes(bytes);
@@ -1511,7 +1518,7 @@ async function buildReportText() {
     const imgPct = u.kntsBytes > 0 ? (u.rawImgBytes / u.kntsBytes) * 100 : 0;
     const nextRecs = [];
     if (!b.panZoomOk) nextRecs.push('Fase B (índices en memoria)');
-    if (imgPct >= 60 || u.kntsPackMs > 1500) nextRecs.push('Fase E (.knts binario/ZIP sin base64)');
+    if (b64OverMB > 0.1 || u.kntsPackMs > 1500) nextRecs.push('Fase E (.knts binario/ZIP sin base64)');
     if (!b.openOk || !b.editMsOk || !b.editPctOk || !b.redmiA7Ok) nextRecs.push('Fase D (partes + carga perezosa + LRU)');
     const lruPassesStr = Array.isArray(u.lruHeapPassesMB) && u.lruHeapPassesMB.some(v => typeof v === 'number')
       ? u.lruHeapPassesMB.map(v => fmt(v, 1)).join(' → ') + ` MB (Δ ${typeof u.lruHeapDeltaMB === 'number' ? (u.lruHeapDeltaMB >= 0 ? '+' : '') + fmt(u.lruHeapDeltaMB, 1) : '—'} MB)`
@@ -1525,9 +1532,9 @@ async function buildReportText() {
       `1) Apertura Macro en frío (<= 2000 ms):  ${fmt(u.openMacroMs, 1)} ms ${tag(b.openOk)}`,
       `2) Cambio de mapa (×5 saltos):           prom ${fmt(u.switchAvgMs, 1)} ms | peor ${fmt(u.switchMaxMs, 1)} ms`,
       `3) Edición 1 palabra + guardado:         hilo princ. ${fmt(u.editMainMs, 2)} ms ${tag(b.editMsOk)} (I/O ${fmt(u.editIoMs, 1)} ms) | reescrito ${fmt(u.editBytes / 1048576, 2)} MB (${fmt(u.editRewrittenPct, 1)}% del Macro ${tag(b.editPctOk)})`,
-      `4) .knts con imgs:                       empacar ${fmt(u.kntsPackMs, 1)} ms | desempacar ${fmt(u.kntsUnpackMs, 1)} ms | .knts ${fmt(kntsMB, 2)} MB vs imgs ${fmt(rawImgMB, 2)} MB (${fmt(imgPct, 0)}% · overhead base64 +${fmt(b64OverMB, 2)} MB)`,
+      `4) .knts v3 ZIP con imgs:                empacar ${fmt(u.kntsPackMs, 1)} ms | desempacar ${fmt(u.kntsUnpackMs, 1)} ms | .knts ${fmt(kntsMB, 2)} MB vs imgs ${fmt(rawImgMB, 2)} MB (${fmt(imgPct, 0)}% · overhead base64 +${fmt(b64OverMB, 2)} MB)`,
       `5) Memoria limpia (${b.memSource}):      ${fmt(b.memMB, 1)} MB${cleanOpenStr} | Redmi A7 (<=150 MB): ${tag(b.redmiA7Ok)} | PC 2016 (<=400 MB): ${tag(b.pc2016Ok)}`,
-      `   Pico post-.knts (base64, Fase E):     ${postKntsStr} (JSON Macro completo: ${fmt(u.jsonMB, 2)} MB)`,
+      `   Pico post-.knts (v3 ZIP):             ${postKntsStr} (JSON Macro completo: ${fmt(u.jsonMB, 2)} MB)`,
       `6) Pan/zoom 40 nodos + 40 cables:        p95 ${fmt(u.panP95Ms, 1)} ms ${tag(b.panZoomOk)} | peor ${fmt(u.panMaxMs, 1)} ms | >33 ms: ${u.panOver33}/${u.panFrames} frames`,
       `7) Estabilidad LRU (${u.mapCount} mapas × 3 vueltas = ${u.lruTotalSwitches || 0} saltos): en RAM ${u.lruLoadedMapsAfter != null ? u.lruLoadedMapsAfter + '/' + u.lruTotalMaps : '—'} (límite ${u.lruMaxMaps || '—'}, expulsados ${u.lruEvictedMaps != null ? u.lruEvictedMaps : '—'}) | Heap vueltas: ${lruPassesStr}`,
       `>>> Prioridades sugeridas por §6:        ${nextRecs.length ? nextRecs.join(' + ') : 'Todo dentro de presupuesto'}`,

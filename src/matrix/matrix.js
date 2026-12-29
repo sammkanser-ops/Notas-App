@@ -5,7 +5,7 @@ import { save } from '../storage/web.js';
 import { withBusy } from '../storage/busy.js';
 import { fsMk, fsWriteAtomic } from '../storage/fs.js';
 import { ensureDrawLoaded, ensureMapLoaded, ensureMatrixLoaded, evictLruMaps, hydrateProjectFullClone, touchMapLru } from '../storage/loader.js';
-import { desempacar, isKntsProj } from '../knts/codec.js';
+import { desempacar, isKntsProj, u8ToB64 } from '../knts/codec.js';
 import { draw, syncMapConn, tf } from '../map/engine.js';
 
 let mxScR = null;
@@ -291,6 +291,7 @@ export async function copyProjectToMacro(srcP, macroP, opts) {
   const fullSrc = srcP._parted ? await hydrateProjectFullClone(srcP) : srcP;
   srcP = fullSrc || srcP;
   const imIn = opts && opts.imIn && typeof opts.imIn === 'object' ? opts.imIn : null;
+  const imBin = opts && opts.imBin instanceof Map ? opts.imBin : null;
   const col = _cc((S.db.theme && S.db.theme.ac) || TH0.ac, TH0.ac);
   let miss = 0;
   const cloneMap = async src => {
@@ -310,9 +311,14 @@ export async function copyProjectToMacro(srcP, macroP, opts) {
           await fsMk(ROOT + '/' + IMG);
           let nn = imgRemap.get(f.img);
           if (!nn) {
-            nn = uid() + uid() + '.jpg';
+            const extMatch = String(f.img).match(/\.(jpg|jpeg|png|webp)$/i);
+            nn = uid() + uid() + (extMatch ? extMatch[0].toLowerCase() : '.jpg');
             try {
-              if (imIn && typeof imIn[f.img] === 'string' && imIn[f.img].length > 0 && imIn[f.img].length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(imIn[f.img])) {
+              const u8 = imBin ? imBin.get(f.img) : null;
+              if (u8 instanceof Uint8Array && u8.byteLength > 0 && u8.byteLength <= 8 * 1024 * 1024) {
+                await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, u8ToB64(u8), S.DIR, '');
+                imBin.delete(f.img);
+              } else if (imIn && typeof imIn[f.img] === 'string' && imIn[f.img].length > 0 && imIn[f.img].length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(imIn[f.img])) {
                 await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, imIn[f.img], S.DIR, '');
               } else if (typeof fs.copy === 'function') {
                 try { await fs.copy({ from: ROOT + '/' + IMG + '/' + f.img, to: ROOT + '/' + IMG + '/' + nn, directory: S.DIR, toDirectory: S.DIR }); }
@@ -825,7 +831,8 @@ export function initMatrixEvents() {
             let n;
             try { n = norm({ tags: [], projects: [JSON.parse(JSON.stringify(d.proyecto))] }); } catch (_) { aviso('El archivo no es un proyecto válido'); return; }
             const np = n.projects[0];
-            const r = await copyProjectToMacro(np, S.cur, { imIn: d.imagenes });
+            const r = await copyProjectToMacro(np, S.cur, { imIn: d.imagenes, imBin: d._imgsBin });
+            if (d._imgsBin instanceof Map) d._imgsBin.clear();
             if (r) aviso('"' + np.name + '" importado como copia');
           });
         };
