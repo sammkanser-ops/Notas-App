@@ -5,7 +5,8 @@ import { isPhone, mkMacro, mkMap, mkMatrix, normMatrix, tag } from '../core/mode
 import { withBusy } from '../storage/busy.js';
 import { markProjectDeleted, save, webFlush, webHasPendingWork } from '../storage/web.js';
 import { fsFlush, fsHasPendingJournal, fsSchedule } from '../storage/fs.js';
-import { aMd, compartirLink, desempacar, exportarProyecto, exportarRespaldo, guardar, importarProyecto, restaurarRespaldo } from '../knts/codec.js';
+import { ensureMapLoaded, ensureMatrixLoaded } from '../storage/loader.js';
+import { aMdAsync, compartirLink, desempacar, exportarProyecto, exportarRespaldo, guardar, importarProyecto, restaurarRespaldo } from '../knts/codec.js';
 import { draw, fitScene, tf } from '../map/engine.js';
 import { copyProjectToMacro, fls, mxDraw, mxReset, mxTabs, syncMacRo, syncTabHeights } from '../matrix/matrix.js';
 import { flo, flushAllTxt, fpClose, sheets } from './sheets.js';
@@ -118,7 +119,7 @@ export function bk(P) {
     if (!a) return;
     if (a === 'th') temaSheet();
     else if (a === 'j') withBusy('Exportando respaldo…', () => exportarRespaldo(), bj);
-    else if (a === 'm') withBusy('Exportando Markdown…', () => guardar('notas-' + hoy() + '.md', aMd()), bm);
+    else if (a === 'm') withBusy('Exportando Markdown…', async () => guardar('notas-' + hoy() + '.md', await aMdAsync()), bm);
     else if (a === 'n') { P.classList.remove('o'); $('#menu').classList.remove('tp'); showPatch(); }
     else if (a === 'c') { if (!S.bkBusy) fc.click(); }
     else if (a === 'i') { if (!S.bkBusy) fi.click(); }
@@ -214,7 +215,9 @@ export function menu() {
       : isX && p.matrix
         ? 'Matriz · ' + p.matrix.rows.length + '×' + p.matrix.cols.length
         : isMac && p.matrix
-          ? 'Macro · ' + p.matrix.blocks.filter(b => b.kind !== 'micro').length + 'S · ' + p.matrix.blocks.filter(b => b.kind === 'micro').length + 'M'
+          ? 'Macro · ' + (p._matrixLoaded === false && p._stats
+            ? (p._stats.servers || 0) + 'S · ' + (p._stats.micros || 0) + 'M'
+            : p.matrix.blocks.filter(b => b.kind !== 'micro').length + 'S · ' + p.matrix.blocks.filter(b => b.kind === 'micro').length + 'M')
           : '(' + n + (n === 1 ? ' carpeta)' : ' carpetas)');
     r.innerHTML = '<span class="cj"></span><span class="cl"></span><div class="ct"><b>' + esc(p.name) + '</b><em>' + sub + '</em><span class="tg2"></span><button class="cub" aria-label="Editar"></button></div>';
     r.onclick = e => { if (e.target.closest('.cub')) sheet(p); else openP(p); };
@@ -255,7 +258,7 @@ export function sheet(p, mk) {
         p.tagId = tid;
         if (p.type === 'mini' && p.folders[0]) p.folders[0].name = n;
         S.wbMetaDirty = true;
-        save(p.id); menu();
+        save(p.id, p._parted ? 'manifest' : undefined); menu();
       } else if (mk === 'macro') {
         const np = Object.assign({ id: uid(), type: 'macro', name: n, tagId: tid, folders: [], links: [], groups: [] }, mkMacro());
         S.db.projects.push(np); S.wbMetaDirty = true; save(np.id); openP(np);
@@ -341,7 +344,8 @@ export function tsheet(t) {
     'Guardar',
     () => ask('¿Eliminar la etiqueta "' + t.name + '"? Sus proyectos quedarán sin etiqueta.', () => {
       S.db.tags = S.db.tags.filter(x => x !== t);
-      S.db.projects.forEach(p => { if (p.tagId === t.id) p.tagId = ''; });
+      S.wbMetaDirty = true;
+      S.db.projects.forEach(p => { if (p.tagId === t.id) { p.tagId = ''; save(p.id, p._parted ? 'manifest' : undefined); } });
       if (S.ftag === t.id) S.ftag = null;
       save(); menu();
     }),
@@ -349,7 +353,7 @@ export function tsheet(t) {
   );
 }
 
-export function openP(p) {
+export async function openP(p) {
   setFabOpen(false, true);
   fpClose();
   S.mapConnFrom = null;
@@ -393,8 +397,14 @@ export function openP(p) {
   if (p.type === 'macro') {
     const ac = (S.db.theme && S.db.theme.ac) || TH0.ac;
     if (!Array.isArray(p.maps) || !p.maps.length) p.maps = [mkMap('General', true)];
-    p.matrix = normMatrix(p.matrix, ac, true, p.maps);
     if (!p.maps.some(mp => mp.id === p.activeMapId)) p.activeMapId = (p.maps.find(mp => mp.base) || p.maps[0]).id;
+    // D.2 LAZY OPEN: load ONLY matrix + active map on demand (never other maps or draw strokes!)
+    if (p._parted) {
+      await Promise.all([ensureMatrixLoaded(p), ensureMapLoaded(p, p.activeMapId)]);
+      if (S.cur !== p) return;
+    } else {
+      p.matrix = normMatrix(p.matrix, ac, true, p.maps);
+    }
     S.macView = 'matrix';
     cv.style.display = '';
     if (mxEl) mxEl.style.display = 'block';

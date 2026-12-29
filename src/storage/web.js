@@ -5,9 +5,15 @@ import { norm } from '../core/model.js';
 import { applyJournalEntries, buildJournalEntry } from './journal.js';
 import {
   PARTS_SCHEMA,
-  assembleProjectFromParts,
-  buildPartStateFromLoaded,
+  assembleStubFromManifest,
+  buildFullCloneAsync,
+  buildPartStateFromManifest,
+  drawFastSig,
   extractDirtyParts,
+  hasUnloadedParts,
+  hydrateDrawIntoFolder,
+  hydrateMapIntoProject,
+  hydrateMatrixIntoProject,
   shouldPartProject,
   splitProjectToParts,
 } from './parts.js';
@@ -189,29 +195,35 @@ async function idbGetByPid(store, pid) {
   return (all || []).filter(r => r && r.pid === pid);
 }
 
-async function hydratePartedFromIdb(rec, preloadedParts = null, preloadedBaks = null, bakFallbackRec = null) {
+export async function webReadPart(pid, partKey) {
+  if (!idbDb || !idbOk || !pid || !partKey) return null;
+  if (idbDb.objectStoreNames.contains('parts')) {
+    try {
+      const r = await idbGet('parts', [pid, partKey]);
+      if (r && r.data && typeof r.data === 'object') return r.data;
+    } catch (_) {}
+  }
+  if (idbDb.objectStoreNames.contains('parts_bak')) {
+    try {
+      const b = await idbGet('parts_bak', [pid, partKey]);
+      if (b && b.data && typeof b.data === 'object') return b.data;
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function hydratePartedStubFromRec(rec, bakFallbackRec = null) {
   const man = rec && rec.data;
   if (!man || typeof man !== 'object') return null;
   if (!(man._parted && man.schema === PARTS_SCHEMA)) {
     const n = norm({ tags: S.db.tags, projects: [cloneObj(man)] }).projects[0];
     return n ? { project: n, partState: null } : null;
   }
-  const partsList = preloadedParts || await idbGetByPid('parts', rec.id);
-  const baksList = preloadedBaks || await idbGetByPid('parts_bak', rec.id);
-  const partsMap = new Map();
-  for (const pr of (partsList || [])) {
-    if (pr && pr.partKey && pr.data && typeof pr.data === 'object') partsMap.set(pr.partKey, pr.data);
-  }
-  for (const br of (baksList || [])) {
-    if (br && br.partKey && !partsMap.has(br.partKey) && br.data && typeof br.data === 'object') {
-      partsMap.set(br.partKey, br.data);
-    }
-  }
-  const assembled = assembleProjectFromParts(man, partsMap);
-  if (assembled) {
+  const stub = assembleStubFromManifest(man);
+  if (stub) {
     return {
-      project: assembled,
-      partState: buildPartStateFromLoaded(man, null, partsMap, assembled),
+      project: stub,
+      partState: buildPartStateFromManifest(man),
     };
   }
   if (bakFallbackRec && bakFallbackRec.data) {
@@ -275,7 +287,7 @@ async function reloadProjectFromIdb(pid) {
   if (!idbDb || !idbOk) return false;
   const rec = await idbGet('projects', pid);
   if (!rec || !rec.data) return false;
-  const hyd = await hydratePartedFromIdb(rec);
+  const hyd = await hydratePartedStubFromRec(rec);
   const freshP = hyd && hyd.project;
   if (!freshP) return false;
   if (hyd.partState) webPartStates.set(pid, hyd.partState);
@@ -303,9 +315,16 @@ async function reloadProjectFromIdb(pid) {
 async function saveConflictAsCopy(pid) {
   const localP = S.db.projects.find(p => p.id === pid);
   if (!localP) return;
-  const copyP = cloneObj(localP);
+  const copyP = localP._parted && hasUnloadedParts(localP)
+    ? await buildFullCloneAsync(localP, webReadPart)
+    : cloneObj(localP);
   copyP.id = uid();
   delete copyP._parted;
+  delete copyP._lazy;
+  delete copyP._matrixLoaded;
+  delete copyP._unloadedMaps;
+  delete copyP._stats;
+  delete copyP._drawMeta;
   copyP.name = String(localP.name || 'Proyecto') + ' (copia)';
 
   // Restore remote version into original pid slot so we stay synced
@@ -313,7 +332,7 @@ async function saveConflictAsCopy(pid) {
     try {
       const rec = await idbGet('projects', pid);
       if (rec && rec.data) {
-        const hyd = await hydratePartedFromIdb(rec);
+        const hyd = await hydratePartedStubFromRec(rec);
         const fresh = hyd && hyd.project;
         if (fresh) {
           const idx = S.db.projects.findIndex(p => p.id === pid);
@@ -839,34 +858,18 @@ export async function webLoad() {
 
     const mRec = (await idbGet('meta', 'app')) || { k: 'app', rev: 1, tags: [], order: [] };
     metaRev = mRec.rev || 1;
+    // D.2 LAZY BOOT: Read ONLY projects (manifests for parted Macros) — NEVER idbGetAll('parts') at boot!
     const pRecs = (await idbGetAll('projects')) || [];
     const bakRecs = (await idbGetAll('projects_bak')) || [];
-    const hasPartedAny = pRecs.some(r => r && r.data && r.data._parted && r.data.schema === PARTS_SCHEMA);
-    const allParts = hasPartedAny && idbDb.objectStoreNames.contains('parts') ? ((await idbGetAll('parts')) || []) : [];
-    const allPartsBak = hasPartedAny && idbDb.objectStoreNames.contains('parts_bak') ? ((await idbGetAll('parts_bak')) || []) : [];
     if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tIo0;
     const bakMap = new Map(bakRecs.map(b => [b.id, b]));
-    const partsByPid = new Map();
-    const partsBakByPid = new Map();
-    for (const pr of allParts) {
-      if (!pr || !pr.pid) continue;
-      let arr = partsByPid.get(pr.pid);
-      if (!arr) partsByPid.set(pr.pid, (arr = []));
-      arr.push(pr);
-    }
-    for (const br of allPartsBak) {
-      if (!br || !br.pid) continue;
-      let arr = partsBakByPid.get(br.pid);
-      if (!arr) partsBakByPid.set(br.pid, (arr = []));
-      arr.push(br);
-    }
 
     const pMap = new Map();
     const storedMeta = new Map();
     for (const r of pRecs) {
       if (r && r.id && r.data && typeof r.data === 'object') {
         if (r.data._parted && r.data.schema === PARTS_SCHEMA) {
-          const hyd = await hydratePartedFromIdb(r, partsByPid.get(r.id) || [], partsBakByPid.get(r.id) || [], bakMap.get(r.id));
+          const hyd = await hydratePartedStubFromRec(r, bakMap.get(r.id));
           if (hyd && hyd.project) {
             pMap.set(r.id, hyd.project);
             if (hyd.partState) webPartStates.set(r.id, hyd.partState);
@@ -940,7 +943,42 @@ export async function webLoad() {
     const _tJr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     const touchedPartsByPid = new Map();
     for (const [pid, entries] of byPid) {
-      if (applyJournalEntries(pMap.get(pid), entries) > 0) {
+      const targetP = pMap.get(pid);
+      // D.2 Journal replay on lazy parted stub: load ONLY referenced draw + parent map/matrix before replaying!
+      if (targetP && targetP._parted) {
+        const pst = webPartStates.get(pid);
+        const drawMeta = (pst && pst.drawMeta) || targetP._drawMeta || {};
+        for (const e of entries) {
+          if (!e || !e.fid) continue;
+          const dm = drawMeta[e.fid] || null;
+          const targetMapId = e.mapId || (dm && dm.mapId) || null;
+          if (targetMapId) {
+            const mp = targetP.maps.find(m => m && m.id === targetMapId);
+            if (mp && mp._loaded === false) {
+              const mpPart = await webReadPart(pid, 'map:' + targetMapId);
+              hydrateMapIntoProject(targetP, targetMapId, mpPart, drawMeta);
+            }
+          } else if (targetP._matrixLoaded === false) {
+            const mxPart = await webReadPart(pid, 'matrix');
+            hydrateMatrixIntoProject(targetP, mxPart, drawMeta);
+          }
+          let targetF = null;
+          if (targetMapId) {
+            const mp = targetP.maps.find(m => m && m.id === targetMapId);
+            targetF = mp && (mp.folders || []).find(f => f && f.id === e.fid);
+          } else if (targetP.matrix && Array.isArray(targetP.matrix.blocks)) {
+            for (const b of targetP.matrix.blocks) {
+              if (b && b.mini && b.mini.folder && b.mini.folder.id === e.fid) { targetF = b.mini.folder; break; }
+            }
+          }
+          if (targetF && targetF._drawLoaded === false) {
+            const dpPart = await webReadPart(pid, 'draw:' + e.fid);
+            hydrateDrawIntoFolder(targetF, dpPart);
+            if (pst && pst.drawSigs) pst.drawSigs.set('draw:' + e.fid, drawFastSig(targetF));
+          }
+        }
+      }
+      if (applyJournalEntries(targetP, entries) > 0) {
         touchedPids.add(pid);
         const set = new Set();
         for (const e of entries) if (e && e.fid) set.add('draw:' + e.fid);
@@ -973,9 +1011,19 @@ export async function webLoad() {
 
     // Compact recovered journals / emergency lifeline immediately
     if (touchedPids.size || idbJnls.length || emerg) {
-      for (const p of outDb.projects) {
+      for (let pi = 0; pi < outDb.projects.length; pi++) {
+        const p = outDb.projects[pi];
         if (touchedPids.has(p.id)) {
-          try { await saveProjectTx(p, true, touchedPartsByPid.get(p.id) || null); } catch (_) {}
+          try {
+            await saveProjectTx(p, true, touchedPartsByPid.get(p.id) || null);
+            if (p._parted) {
+              const rec = await idbGet('projects', p.id);
+              if (rec && rec.data && rec.data._parted) {
+                const reStub = assembleStubFromManifest(rec.data);
+                if (reStub) outDb.projects[pi] = reStub;
+              }
+            }
+          } catch (_) {}
         }
       }
       if (idbJnls.length) {
@@ -1229,7 +1277,8 @@ export function saveStrokeOp(f, opPayload) {
   if (S.fsErr) { save(); return Promise.resolve(false); }
   const p = S.cur;
   if (!p || !f || !opPayload) { save(); return Promise.resolve(false); }
-  const mapId = p.type === 'macro' && p.activeMapId ? p.activeMapId : null;
+  const isMicroDraw = !!(S.MX.openMicro && S.MX.openMicro.mini && S.MX.openMicro.mini.folder === f);
+  const mapId = !isMicroDraw && p.type === 'macro' && p.activeMapId ? p.activeMapId : null;
   const entry = buildJournalEntry(p.id, f, mapId, opPayload);
 
   if (S.FSOK && getFS()) {

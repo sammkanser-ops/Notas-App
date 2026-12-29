@@ -4,6 +4,7 @@ import { _cc, isMacro, isMx, isPhone, mkMap, mxMapById, norm, normFolder, normMa
 import { save } from '../storage/web.js';
 import { withBusy } from '../storage/busy.js';
 import { fsMk, fsWriteAtomic } from '../storage/fs.js';
+import { ensureDrawLoaded, ensureMapLoaded, ensureMatrixLoaded, hydrateProjectFullClone } from '../storage/loader.js';
 import { desempacar, isKntsProj } from '../knts/codec.js';
 import { draw, syncMapConn, tf } from '../map/engine.js';
 
@@ -84,7 +85,7 @@ export const mxCountNodes = bs => {
   bs.forEach(b => {
     if (b.kind === 'server') {
       const mp = mxMapById(b.mapId);
-      if (mp && Array.isArray(mp.folders)) n += mp.folders.length;
+      if (mp) n += mp._loaded === false && typeof mp._nodeCount === 'number' ? mp._nodeCount : ((mp.folders && mp.folders.length) || 0);
     }
   });
   return n;
@@ -214,19 +215,24 @@ function mxRenameMap(mp) {
   }
 }
 
-export function mxSwitchMap(id) {
+export async function mxSwitchMap(id) {
   if (!isMacro()) return;
+  const p = S.cur;
   const mp = mxMapById(id);
   if (!mp) return;
   if (S.fn.flushAllTxt) S.fn.flushAllTxt();
   S.mapConnFrom = null;
+  if (p._parted && mp._loaded === false) {
+    await ensureMapLoaded(p, mp.id);
+    if (S.cur !== p) return;
+  }
   if (S.cur.activeMapId !== mp.id) {
     const prev = mxMapById(S.cur.activeMapId);
     if (prev) (prev.folders || []).forEach(f => { if (S.fn.isTxt && S.fn.isTxt(f) && f.sheet === 'full') f.sheet = 'min'; });
     S.cur.activeMapId = mp.id;
     S.sel = null; S.grp.clear(); S.selG = null; S.tx = S.ty = 0; S.z = 1;
     tf();
-    if (!S.macRo) save();
+    if (!S.macRo) save(p.id, 'manifest');
     draw();
   }
   syncMapConn();
@@ -254,6 +260,9 @@ function mxOpenMicro(b) {
   if (S.fn.flushAllTxt) S.fn.flushAllTxt();
   S.MX.openMicro = b;
   b.mini.folder.sheet = 'full';
+  if (S.cur && S.cur._parted && b.mini.folder.kind === 'draw' && b.mini.folder._drawLoaded === false) {
+    ensureDrawLoaded(S.cur, b.mini.folder);
+  }
   if (S.fn.sheets) S.fn.sheets();
 }
 
@@ -275,6 +284,9 @@ function mxFindSlotIn(m, kind, autoGrow) {
 
 export async function copyProjectToMacro(srcP, macroP, opts) {
   if (!srcP || !macroP || macroP.type !== 'macro' || srcP.type === 'matrix' || srcP.type === 'macro') return null;
+  if (macroP._parted && macroP._matrixLoaded === false) await ensureMatrixLoaded(macroP);
+  const fullSrc = srcP._parted ? await hydrateProjectFullClone(srcP) : srcP;
+  srcP = fullSrc || srcP;
   const imIn = opts && opts.imIn && typeof opts.imIn === 'object' ? opts.imIn : null;
   const col = _cc((S.db.theme && S.db.theme.ac) || TH0.ac, TH0.ac);
   let miss = 0;
@@ -355,7 +367,9 @@ export async function copyProjectToMacro(srcP, macroP, opts) {
 }
 
 export function srvMinimapSvg(mp) {
-  const n = mp && Array.isArray(mp.folders) ? mp.folders.length : 0;
+  const n = mp && mp._loaded === false && typeof mp._nodeCount === 'number'
+    ? mp._nodeCount
+    : (mp && Array.isArray(mp.folders) ? mp.folders.length : 0);
   if (!n) return '<span class="sv-em">Sin nodos</span>';
   if (n < 10) {
     return '<svg viewBox="0 0 280 56" preserveAspectRatio="xMidYMid meet">'

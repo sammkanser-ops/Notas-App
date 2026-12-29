@@ -263,22 +263,42 @@ export function norm(d) {
       p.groups = [];
     } else if (p.type === 'macro') {
       p.type = 'macro';
-      p.maps = (Array.isArray(p.maps) ? p.maps : []).filter(mp => mp && typeof mp === 'object').map((mp, i) => ({
-        id: _sid(mp.id),
-        name: String(mp.name || (i === 0 ? 'General' : 'Mapa ' + (i + 1))).slice(0, 80),
-        base: !!mp.base,
-        folders: Array.isArray(mp.folders) ? mp.folders : [],
-        links: Array.isArray(mp.links) ? mp.links : [],
-        groups: Array.isArray(mp.groups) ? mp.groups : [],
-      }));
+      p.maps = (Array.isArray(p.maps) ? p.maps : []).filter(mp => mp && typeof mp === 'object').map((mp, i) => {
+        if (mp._loaded === false) {
+          return {
+            id: _sid(mp.id),
+            name: String(mp.name || (i === 0 ? 'General' : 'Mapa ' + (i + 1))).slice(0, 80),
+            base: !!mp.base,
+            _loaded: false,
+            _nodeCount: typeof mp._nodeCount === 'number' ? mp._nodeCount : 0,
+            _imgRefs: Array.isArray(mp._imgRefs) ? mp._imgRefs.slice() : null,
+            folders: [],
+            links: [],
+            groups: [],
+          };
+        }
+        const outMp = {
+          id: _sid(mp.id),
+          name: String(mp.name || (i === 0 ? 'General' : 'Mapa ' + (i + 1))).slice(0, 80),
+          base: !!mp.base,
+          folders: Array.isArray(mp.folders) ? mp.folders : [],
+          links: Array.isArray(mp.links) ? mp.links : [],
+          groups: Array.isArray(mp.groups) ? mp.groups : [],
+        };
+        if (mp._loaded === true) outMp._loaded = true;
+        if (typeof mp._nodeCount === 'number') outMp._nodeCount = mp._nodeCount;
+        if (Array.isArray(mp._imgRefs)) outMp._imgRefs = mp._imgRefs.slice();
+        return outMp;
+      });
       if (!p.maps.length) p.maps.push(mkMap('General', true));
       let hasBase = false;
       p.maps.forEach(mp => {
         if (mp.base) { if (hasBase) mp.base = false; else hasBase = true; }
-        normMapContent(mp);
+        if (mp._loaded !== false) normMapContent(mp);
       });
       if (!hasBase) p.maps[0].base = true;
-      p.matrix = normMatrix(p.matrix, _ac, true, p.maps);
+      if (p._matrixLoaded !== false) p.matrix = normMatrix(p.matrix, _ac, true, p.maps);
+      else if (!p.matrix || typeof p.matrix !== 'object') p.matrix = { rows: [], cols: [], blocks: [], links: [] };
       if (!p.maps.some(mp => mp.id === p.activeMapId)) p.activeMapId = (p.maps.find(mp => mp.base) || p.maps[0]).id;
       p.mxMin = !!p.mxMin;
       p.folders = [];

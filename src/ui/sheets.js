@@ -4,6 +4,7 @@ import { _h6, mkColorPop, pushRec } from '../core/color.js';
 import { curMap, isMacro, isMx } from '../core/model.js';
 import { save } from '../storage/web.js';
 import { imgSheet, pickImg } from '../storage/fs.js';
+import { ensureDrawLoaded } from '../storage/loader.js';
 import { dibujo } from '../canvas/dibujo.js';
 import {
   BF,
@@ -71,8 +72,22 @@ function mkSheet(f) {
   d.innerHTML = '<div class="cb" style="background:' + f.color + '"></div><div class="hd"><input' + (ro ? ' readonly' : '') + ' value="' + esc(f.name) + '">' + (isM || isMic || ro ? '' : '<button data-s="min">−</button><button data-s="' + (f.sheet === 'full' ? 'small' : 'full') + '">▢</button>') + '<button data-s="closed">✕</button></div>' + (f.kind === 'draw' ? '<div class="dz"></div>' : f.kind === 'img' ? '<div class="iz"><img alt=""></div>' : '<div class="rte" contenteditable="' + (ro ? 'false' : 'true') + '" spellcheck="true" data-ph="Escribe aquí…"></div>');
   if (f.kind === 'draw') {
     const dz = d.querySelector('.dz');
-    dibujo(f, dz);
-    d._cl = () => dz._cleanup && dz._cleanup();
+    let cancelled = false;
+    d._cl = () => {
+      cancelled = true;
+      if (dz._cleanup) dz._cleanup();
+    };
+    if (S.cur && S.cur._parted && f._drawLoaded === false) {
+      dz.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;opacity:.65;font-size:13px">Cargando lienzo…</div>';
+      const targetProj = S.cur;
+      ensureDrawLoaded(targetProj, f).then(() => {
+        if (cancelled || S.cur !== targetProj || !dz.isConnected) return;
+        dz.innerHTML = '';
+        dibujo(f, dz);
+      });
+    } else {
+      dibujo(f, dz);
+    }
   }
   if (f.kind === 'img') imgSheet(f, d.querySelector('.iz'));
   if (tx) {

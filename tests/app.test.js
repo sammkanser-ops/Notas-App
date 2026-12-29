@@ -12,6 +12,7 @@ import { mkMacro, norm, normFolder, normMatrix } from '../src/core/model.js';
 import { withBusy } from '../src/storage/busy.js';
 import {
   aMd,
+  aMdAsync,
   b64ToU8,
   desempacar,
   empacar,
@@ -21,6 +22,12 @@ import {
   mkProjPkg,
   u8ToB64,
 } from '../src/knts/codec.js';
+import {
+  ensureDrawLoaded,
+  ensureMapLoaded,
+  ensureMatrixLoaded,
+  hydrateProjectFullClone,
+} from '../src/storage/loader.js';
 import {
   fname,
   fsAbruptStopForTest,
@@ -50,6 +57,7 @@ import {
 } from '../src/storage/parts.js';
 import { srvMinimapSvg } from '../src/matrix/matrix.js';
 import { hasPendingFabHold, initMenuEvents, menu, setFabOpen } from '../src/ui/menu.js';
+import { sheets } from '../src/ui/sheets.js';
 import { computeSqliteVerdict, evaluateUniBudgets, genUniMacroProject } from '../src/dev/bench.js';
 import {
   BLEED,
@@ -1411,10 +1419,22 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
     expect(mfs.has('Notas/proyectos/mac_d1.legacy.json')).toBe(true);
     expect(mfs.listDirNames('Notas/conflictos').some(f => /mac_d1__map\.fake/.test(f.name))).toBe(true);
     const rp = reloaded.projects[0];
+    expect(rp._parted).toBe(true);
+    expect(rp._lazy).toBe(true);
+    expect(rp._matrixLoaded).toBe(false);
+    expect(rp.maps[1]._loaded).toBe(false);
+    expect(mfs.has(partJname(p.id))).toBe(false);
+
+    // Hydrate on demand (D.2) and verify all 3 persisted changes (map, matrix, draw journal)
+    S.FSOK = true;
+    await ensureMatrixLoaded(rp);
+    await ensureMapLoaded(rp, rp.maps[1].id);
+    const rDraw1 = rp.maps[1].folders.find(f => f.id === draw1.id);
+    expect(rDraw1._drawLoaded).toBe(false);
+    await ensureDrawLoaded(rp, rDraw1);
     expect(rp.maps[1].folders.find(f => f.id === txt1.id).text).toBe(txt1.text);
     expect(rp.matrix.blocks.find(b => b.id === 'mic_d1').text).toBe('MicroEditadoMatrix');
-    expect(rp.maps[1].folders.find(f => f.id === draw1.id).strokes.length).toBe(beforeStrokes + 1);
-    expect(mfs.has(partJname(p.id))).toBe(false);
+    expect(rDraw1.strokes.length).toBe(beforeStrokes + 1);
   });
 
   it('Fase D.1 (Web IDB v2 -> v3): upgrades additively, migrates legacy Macro to parts store preserving projects_bak, writes only dirty parts, and recovers journal on Kill & Reload', async () => {
@@ -1504,9 +1524,240 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
     expect(reloaded.projects.length).toBe(1);
     const rp = reloaded.projects[0];
     expect(rp._parted).toBe(true);
+    expect(rp._lazy).toBe(true);
+    expect(rp._matrixLoaded).toBe(false);
+    expect(rp.maps[1]._loaded).toBe(false);
+
+    S.webReady = true;
+    await ensureMatrixLoaded(rp);
+    await ensureMapLoaded(rp, rp.maps[1].id);
+    const rDraw1 = rp.maps[1].folders.find(f => f.id === draw1.id);
+    expect(rDraw1._drawLoaded).toBe(false);
+    await ensureDrawLoaded(rp, rDraw1);
     expect(rp.maps[1].folders.find(f => f.id === txt1.id).text).toBe(txt1.text);
     expect(rp.matrix.blocks[0].text).toBe('ServerEditWeb');
-    expect(rp.maps[1].folders.find(f => f.id === draw1.id).strokes.length).toBe(stBefore + 1);
+    expect(rDraw1.strokes.length).toBe(stBefore + 1);
+  });
+
+  it('Fase D.2 (FS): boots reading 0 part files, hydrates matrix/map/draw on demand, protects unloaded imgRefs in Image GC, and exports .knts/Markdown without pinning parts in RAM', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    // Create and migrate a realistic parted Macro with images in Map 1 & Map 2 + microserver draw
+    const uni = genUniMacroProject(3, 0x5531d201, { skipImages: true });
+    const srcMac = norm({ tags: [], projects: [uni.project] }).projects[0];
+    srcMac.id = 'mac_d2_fs';
+    srcMac.maps[1].folders.push({ id: 'img_m1', kind: 'img', name: 'Foto M1', color: '#3ddc97', img: 'foto_m1.jpg', th: '', w: 200, h: 150, x: 48, y: 48, ins: 2, outs: 2, sheet: 'closed' });
+    srcMac.maps[2].folders.push({ id: 'img_m2', kind: 'img', name: 'Foto M2', color: '#3ddc97', img: 'foto_m2.jpg', th: '', w: 200, h: 150, x: 48, y: 48, ins: 2, outs: 2, sheet: 'closed' });
+    const m2Txt = srcMac.maps[2].folders.find(f => f.kind === 'text');
+    m2Txt.text = 'TEXTO_SECRETO_MAPA_2_UNLOADED';
+    const m2Draw = srcMac.maps[2].folders.find(f => f.kind === 'draw');
+    const m2DrawStrokes = m2Draw.strokes.length;
+    srcMac.matrix.blocks.push({
+      id: 'mic_d2',
+      kind: 'micro',
+      r: srcMac.matrix.rows[srcMac.matrix.rows.length - 1].id,
+      c: srcMac.matrix.cols[srcMac.matrix.cols.length - 1].id,
+      slot: 0,
+      text: 'MicroD2',
+      color: '#3b82f6',
+      portCols: 2,
+      mini: {
+        kind: 'draw',
+        folder: {
+          id: 'mic_d2_draw',
+          kind: 'draw',
+          name: 'MicroLienzoD2',
+          color: '#3b82f6',
+          text: '',
+          strokes: [{ c: '#111111', w: 2, p: [[2, 3], [14, 18]] }],
+          pw: 800,
+          ph: 800,
+          pv: 2,
+          x: 0,
+          y: 0,
+          ins: 2,
+          outs: 2,
+          sheet: 'closed',
+        },
+      },
+    });
+
+    mfs.putRaw('Notas/proyectos/' + fname(srcMac), JSON.stringify(srcMac));
+    mfs.putRaw('Notas/imagenes/foto_m1.jpg', btoa('jpeg_m1'));
+    mfs.putRaw('Notas/imagenes/foto_m2.jpg', btoa('jpeg_m2'));
+
+    S.db = await fsLoad();
+    S.FSOK = true;
+    save(srcMac.id);
+    await fsFlush(false);
+    expect(S.db.projects[0]._parted).toBe(true);
+
+    // Cold lazy boot: spy on mfs.readFile -> MUST read 0 matrix/map/draw files!
+    fsAbruptStopForTest();
+    const readPaths = [];
+    const origRead = mfs.readFile.bind(mfs);
+    mfs.readFile = async opts => {
+      readPaths.push(opts.path);
+      return origRead(opts);
+    };
+    S.db = await fsLoad();
+    S.FSOK = true;
+    mfs.readFile = origRead;
+
+    expect(readPaths.some(p => /matrix\.json|map\.|draw\./i.test(p))).toBe(false);
+    expect(readPaths.some(p => /manifest\.json$/i.test(p))).toBe(true);
+
+    const rp = S.db.projects[0];
+    expect(rp._parted).toBe(true);
+    expect(rp._lazy).toBe(true);
+    expect(rp._matrixLoaded).toBe(false);
+    expect(rp._stats.servers).toBeGreaterThanOrEqual(3);
+    expect(rp.maps.every(mp => mp._loaded === false)).toBe(true);
+    // srvMinimapSvg uses _nodeCount even before the map is loaded
+    expect(srvMinimapSvg(rp.maps[2])).not.toContain('Sin nodos');
+
+    // Hydrate ONLY matrix + Map 1 (Map 2 & Map 3 stay unloaded!)
+    await ensureMatrixLoaded(rp);
+    await ensureMapLoaded(rp, rp.maps[1].id);
+    expect(rp._matrixLoaded).toBe(true);
+    expect(rp.maps[1]._loaded).toBe(true);
+    expect(rp.maps[2]._loaded).toBe(false);
+    expect(rp.maps[3]._loaded).toBe(false);
+    const m1Draw = rp.maps[1].folders.find(f => f.kind === 'draw');
+    expect(m1Draw._drawLoaded).toBe(false);
+    expect(m1Draw.strokes.length).toBe(0);
+
+    // Edit Map 1 while Map 2 (with foto_m2.jpg) is unloaded -> Image GC MUST preserve foto_m2.jpg!
+    const m1Txt = rp.maps[1].folders.find(f => f.kind === 'text');
+    m1Txt.text += ' editado_d2';
+    save(rp.id, 'map:' + rp.maps[1].id);
+    await fsFlush(false);
+    expect(mfs.has('Notas/imagenes/foto_m2.jpg')).toBe(true);
+    expect(mfs.has('Notas/imagenes/foto_m1.jpg')).toBe(true);
+    expect(rp.maps[2]._loaded).toBe(false);
+
+    // Hydrate microserver draw on demand
+    const micBlk = rp.matrix.blocks.find(b => b.id === 'mic_d2');
+    expect(micBlk.mini.folder._drawLoaded).toBe(false);
+    await ensureDrawLoaded(rp, micBlk.mini.folder);
+    expect(micBlk.mini.folder._drawLoaded).toBe(true);
+    expect(micBlk.mini.folder.strokes.length).toBe(1);
+
+    // Export .knts + Markdown + hydrateProjectFullClone: 100% complete WITHOUT pinning unloaded maps/draws in RAM!
+    const fullClone = await hydrateProjectFullClone(rp);
+    expect(fullClone.maps[2].folders.find(f => f.id === m2Txt.id).text).toBe('TEXTO_SECRETO_MAPA_2_UNLOADED');
+    expect(fullClone.maps[2].folders.find(f => f.id === m2Draw.id).strokes.length).toBe(m2DrawStrokes);
+    const mdOut = await aMdAsync();
+    expect(mdOut).toContain('TEXTO_SECRETO_MAPA_2_UNLOADED');
+    const expOk = await exportarProyecto(rp, false);
+    expect(expOk).toBe(true);
+    // Original rp MUST still have Map 2 & Map 3 & m1Draw unloaded!
+    expect(rp.maps[2]._loaded).toBe(false);
+    expect(rp.maps[3]._loaded).toBe(false);
+    expect(m1Draw._drawLoaded).toBe(false);
+  });
+
+  it('Fase D.2 (Web IDB): webLoad reads 0 records from parts/parts_bak stores at boot, replays journal on unloaded draw + re-stubs, and mounts lazy draw sheet on demand', async () => {
+    const fidb = createFakeIndexedDB();
+    let partsStoreAccesses = 0;
+    const origOpen = fidb.open.bind(fidb);
+    fidb.open = (name, version) => {
+      const req = origOpen(name, version);
+      const wrapDb = db => {
+        if (!db || db._d2Wrapped) return;
+        db._d2Wrapped = true;
+        const origTx = db.transaction.bind(db);
+        db.transaction = (names, mode) => {
+          const list = Array.isArray(names) ? names : [names];
+          if (list.includes('parts') || list.includes('parts_bak')) partsStoreAccesses++;
+          return origTx(names, mode);
+        };
+      };
+      const origSuc = () => {};
+      Object.defineProperty(req, 'onsuccess', {
+        set(fn) {
+          this._os = ev => { wrapDb(req.result); if (fn) fn(ev); };
+        },
+        get() { return this._os || origSuc; },
+        configurable: true,
+      });
+      return req;
+    };
+    globalThis.indexedDB = fidb;
+
+    const uni = genUniMacroProject(3, 0x5531d202, { skipImages: true });
+    const srcMac = norm({ tags: [], projects: [uni.project] }).projects[0];
+    srcMac.id = 'wmac_d2';
+    const m2DrawId = srcMac.maps[2].folders.find(f => f.kind === 'draw').id;
+    const m2DrawBefore = srcMac.maps[2].folders.find(f => f.id === m2DrawId).strokes.length;
+
+    S.db = await webLoad();
+    S.webReady = true;
+    S.db.projects.push(srcMac);
+    save(srcMac.id);
+    await webFlush(false);
+    expect(fidb.peekStore('notas_db_v1', 'projects').get('wmac_d2').data._parted).toBe(true);
+
+    // 1. Cold boot with 0 pending journal entries -> MUST execute 0 transactions touching 'parts' or 'parts_bak'!
+    webAbruptStopForTest();
+    partsStoreAccesses = 0;
+    S.db = await webLoad();
+    S.webReady = true;
+    expect(partsStoreAccesses).toBe(0);
+    const rp = S.db.projects[0];
+    expect(rp._parted).toBe(true);
+    expect(rp._lazy).toBe(true);
+    expect(rp._matrixLoaded).toBe(false);
+    expect(rp.maps.every(mp => mp._loaded === false)).toBe(true);
+
+    // 2. Inject uncompacted journal stroke targeting unloaded Map 2 draw -> cold boot replays, compacts & re-stubs!
+    const jStore = fidb.peekStore('notas_db_v1', 'journal');
+    jStore.set(999, {
+      seq: 999,
+      op: 'stroke_add',
+      pid: 'wmac_d2',
+      fid: m2DrawId,
+      mapId: srcMac.maps[2].id,
+      ts: Date.now(),
+      stroke: { c: '#ff009e', w: 3, d: [40, 50, 20, 30] },
+    });
+
+    webAbruptStopForTest();
+    S.db = await webLoad();
+    S.webReady = true;
+    expect(fidb.peekStore('notas_db_v1', 'journal').size).toBe(0);
+    const rp2 = S.db.projects[0];
+    expect(rp2._lazy).toBe(true);
+    expect(rp2.maps[2]._loaded).toBe(false);
+
+    // 3. Load Map 2 and open draw sheet via sheets() -> mkSheet() hydrates draw on demand & mounts canvas!
+    await ensureMapLoaded(rp2, rp2.maps[2].id);
+    const drawF = rp2.maps[2].folders.find(f => f.id === m2DrawId);
+    expect(drawF._drawLoaded).toBe(false);
+    expect(drawF.strokes.length).toBe(0);
+
+    const prevRO = globalThis.ResizeObserver;
+    const prevCtx = HTMLCanvasElement.prototype.getContext;
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+    HTMLCanvasElement.prototype.getContext = function () { return makeCanvasCtx(); };
+    try {
+      document.body.innerHTML = '<div id="shs"></div><div id="tabs"></div><div id="tab"></div>';
+      S.cur = rp2;
+      rp2.activeMapId = rp2.maps[2].id;
+      drawF.sheet = 'full';
+      sheets();
+      // Wait for async ensureDrawLoaded inside mkSheet()
+      await new Promise(r => setTimeout(r, 30));
+      expect(drawF._drawLoaded).toBe(true);
+      expect(drawF.strokes.length).toBe(m2DrawBefore + 1);
+      expect(document.querySelector('#shs .sh .dz canvas')).not.toBeNull();
+    } finally {
+      S.shC.forEach(v => { if (v.el._cl) v.el._cl(); });
+      S.shC.clear();
+      globalThis.ResizeObserver = prevRO;
+      HTMLCanvasElement.prototype.getContext = prevCtx;
+    }
   });
 });
 
@@ -1603,7 +1854,7 @@ describe('built singlefile index.html', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.6\.0'/);
+    expect(built).toMatch(/const APP_VER='1\.6\.1'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV_BUILD__|__DEV__|\[DEV/);
@@ -1625,17 +1876,17 @@ describe('built singlefile index.html', () => {
     dom.window.close();
   });
 
-  it('builds isolated index dev-U/index-DEV-U.2.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
-    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.2.html');
+  it('builds isolated index dev-U/index-DEV-U.3.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
+    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.3.html');
     expect(fs.existsSync(devPath)).toBe(true);
     const devHtml = fs.readFileSync(devPath, 'utf8');
-    expect(devHtml).toContain('<title>[DEV U.2] Notas</title>');
-    expect(devHtml).toContain('DEV U.2 · NO USAR CON DATOS REALES');
-    expect(devHtml).toContain('1.6.0-dev-U.2');
-    expect(devHtml).toContain('notas_dev_u2');
-    expect(devHtml).toContain('notas_dev_u2_db');
-    expect(devHtml).toContain('Notas_DEV_U2');
-    expect(devHtml).toContain('notas_dev_u2_sync');
+    expect(devHtml).toContain('<title>[DEV U.3] Notas</title>');
+    expect(devHtml).toContain('DEV U.3 · NO USAR CON DATOS REALES');
+    expect(devHtml).toContain('1.6.1-dev-U.3');
+    expect(devHtml).toContain('notas_dev_u3');
+    expect(devHtml).toContain('notas_dev_u3_db');
+    expect(devHtml).toContain('Notas_DEV_U3');
+    expect(devHtml).toContain('notas_dev_u3_sync');
     // Must NEVER expose Electron sync-web.js marker or active PROD storage keys
     expect(devHtml).not.toMatch(/<!--\s*const APP_VER=/);
     expect(devHtml).not.toContain('notas_v1');

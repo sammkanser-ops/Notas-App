@@ -1,15 +1,15 @@
 const _IS_DEV = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__;
-export const DEV_VER = 'U.2';
-export const K = _IS_DEV ? 'notas_dev_u2' : 'notas_v1';
-export const ROOT = _IS_DEV ? 'Notas_DEV_U2' : 'Notas';
-export const IDB_NAME = _IS_DEV ? 'notas_dev_u2_db' : 'notas_db_v1';
-export const SYNC_CH = _IS_DEV ? 'notas_dev_u2_sync' : 'notas_v1_sync';
+export const DEV_VER = 'U.3';
+export const K = _IS_DEV ? 'notas_dev_u3' : 'notas_v1';
+export const ROOT = _IS_DEV ? 'Notas_DEV_U3' : 'Notas';
+export const IDB_NAME = _IS_DEV ? 'notas_dev_u3_db' : 'notas_db_v1';
+export const SYNC_CH = _IS_DEV ? 'notas_dev_u3_sync' : 'notas_v1_sync';
 export const IMG = 'imagenes';
-const PROD_APP_VER = '1.6.0';
+const PROD_APP_VER = '1.6.1';
 export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-' + DEV_VER : PROD_APP_VER;
 export const PATCH = [
-  'Almacenamiento por partes para Macroproyectos (Fase D.1): editar un mapa o trazo ahora guarda solo la parte modificada en vez de reescribir el Macroproyecto entero, reduciendo tiempos de guardado y escritura en disco/navegador.',
-  'Migración automática segura: los archivos legados se conservan intactos como .legacy.json (nunca se borran) y la base web IndexedDB sube a v3 de forma aditiva.',
+  'Carga perezosa (Fase D.2) para Macroproyectos: al iniciar la app solo se leen los manifiestos ligeros, al abrir un Macro solo se carga la matriz y el mapa activo, y cada lienzo de dibujo se carga al abrir su hoja.',
+  'Apertura global en web y apertura de Macroproyectos mucho más rápidas con menor consumo inicial de memoria.',
 ];
 
 export const KNTS_VER = 2;

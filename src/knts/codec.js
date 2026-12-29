@@ -25,6 +25,7 @@ import { allFolders, norm, tag } from '../core/model.js';
 import { hideBusy, showBusy, withBusy } from '../storage/busy.js';
 import { save } from '../storage/web.js';
 import { collectImgs, fsMk, fsRename, fsWriteAtomic, webImgNote } from '../storage/fs.js';
+import { hydrateDbFullClone, hydrateProjectFullClone } from '../storage/loader.js';
 
 export const isV2Proj = p => !!(p && (p.type === 'matrix' || p.type === 'macro'));
 export const kntsVerFor = p => (isV2Proj(p) ? 2 : 1);
@@ -232,7 +233,7 @@ export const encProject = p => {
     });
   }
   return o;
-};
+}
 
 export const encDb = src => Object.assign({}, src, { projects: (src.projects || []).map(p => (p && typeof p === 'object' ? encProject(p) : p)) });
 
@@ -473,11 +474,11 @@ export async function guardar(name, data, opts) {
   }
 }
 
-export function aMd() {
+export function aMd(dbSrc = S.db) {
   const fwLocal = f => (f.kind === 'img' && f.w > 0 ? f.w : f.kind === 'title' ? Math.max(f.w || 168, Math.max(f.ins, f.outs) * 22 + 24) : 216);
   const fhLocal = f => (f.kind === 'img' && f.h > 0 ? Math.max(f.h, Math.max(f.ins, f.outs) * 22 + 16) : f.kind === 'title' ? Math.max(64, f.h || 64) : 134 + (Math.max(f.ins, f.outs, 2) - 2) * 22);
   let o = '# Notas\n\n';
-  S.db.projects.forEach(p => {
+  ((dbSrc && dbSrc.projects) || []).forEach(p => {
     const t = tag(p.tagId);
     const F = p.folders || [];
     const nm = i => { const f = F.find(x => x.id === i); return f ? f.name : '?'; };
@@ -539,6 +540,11 @@ export function aMd() {
   return o;
 }
 
+export async function aMdAsync() {
+  const fullDb = await hydrateDbFullClone(S.db);
+  return aMd(fullDb);
+}
+
 function confirmImgOmission(skip, miss, resumeLbl) {
   if (typeof document === 'undefined' || !document.body) return Promise.resolve(false);
   hideBusy();
@@ -563,22 +569,23 @@ function confirmImgOmission(skip, miss, resumeLbl) {
 
 export async function exportarProyecto(p, share = true) {
   const fs = getFS();
-  const isMac = p.type === 'macro';
+  const fullP = await hydrateProjectFullClone(p);
+  const isMac = fullP.type === 'macro';
   const maxImg = isMac ? MAX_MACRO_IMG : MAX_PROJ_IMG;
   const maxBytes = isMac ? MAX_MACRO_BYTES : MAX_PROJ_BYTES;
-  const fsAllP = allFolders(p);
+  const fsAllP = allFolders(fullP);
   const hasImg = fsAllP.some(f => f && f.kind === 'img');
-  const { imgs, miss, skip } = await collectImgs({ projects: [p] }, { maxCount: maxImg, maxTotal: maxBytes });
+  const { imgs, miss, skip } = await collectImgs({ projects: [fullP] }, { maxCount: maxImg, maxTotal: maxBytes });
   if (skip > 0) {
     const ok = await confirmImgOmission(skip, miss, share ? 'Preparando archivo…' : 'Exportando proyecto…');
     if (!ok) return false;
   }
-  const pkg = mkProjPkg(p, imgs);
+  const pkg = mkProjPkg(fullP, imgs);
   if (new Blob([JSON.stringify(pkg)]).size > maxBytes) {
     aviso('No se puede exportar: el archivo supera los ' + Math.round(maxBytes / (1024 * 1024)) + ' MB');
     return false;
   }
-  const snm = String(p.name || 'proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 40) || 'proyecto';
+  const snm = String(fullP.name || 'proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 40) || 'proyecto';
   let bytes;
   try {
     bytes = await empacar(pkg);
@@ -586,7 +593,7 @@ export async function exportarProyecto(p, share = true) {
     aviso('No se pudo empacar el proyecto: ' + msg(e));
     return false;
   }
-  const saved = await guardar('proyecto-' + snm + '-' + hoy() + '.knts', bytes, { share: !!share, title: p.name });
+  const saved = await guardar('proyecto-' + snm + '-' + hoy() + '.knts', bytes, { share: !!share, title: fullP.name });
   if (!saved) return false;
   if (miss && !skip) aviso('Exportado, pero ' + miss + ' imagen(es) no se encontraron');
   else if (!(fs && S.FSOK) && hasImg) aviso('Exportado (.knts); en versión web no se incluyen las imágenes originales');
@@ -595,14 +602,15 @@ export async function exportarProyecto(p, share = true) {
 
 export async function exportarRespaldo() {
   const fs = getFS();
-  const { imgs, miss, skip } = await collectImgs(S.db, { maxCount: 200, maxTotal: 45e6 });
+  const fullDb = await hydrateDbFullClone(S.db);
+  const { imgs, miss, skip } = await collectImgs(fullDb, { maxCount: 200, maxTotal: 45e6 });
   if (skip > 0) {
     const ok = await confirmImgOmission(skip, miss, 'Exportando respaldo…');
     if (!ok) return false;
   }
   const hasI = Object.keys(imgs).length > 0;
-  const hasImgNode = S.db.projects.some(p => allFolders(p).some(f => f && f.kind === 'img'));
-  const pkg = Object.assign({ formato: 'knts', version: S.db.projects.some(isV2Proj) ? 2 : 1, tipo: 'respaldo' }, encDb(S.db), hasI ? { imagenes: imgs } : {});
+  const hasImgNode = fullDb.projects.some(p => allFolders(p).some(f => f && f.kind === 'img'));
+  const pkg = Object.assign({ formato: 'knts', version: fullDb.projects.some(isV2Proj) ? 2 : 1, tipo: 'respaldo' }, encDb(fullDb), hasI ? { imagenes: imgs } : {});
   let bytes;
   try {
     bytes = await empacar(pkg);
@@ -629,8 +637,9 @@ export function restaurarRespaldo(d, btn) {
       let preNote = '';
       if (fs && S.FSOK) {
         try {
-          const { imgs: pi, miss: pm, skip: ps } = await collectImgs(S.db);
-          const prevObj = Object.assign({}, S.db, Object.keys(pi).length ? { imagenes: pi } : {});
+          const fullPrev = await hydrateDbFullClone(S.db);
+          const { imgs: pi, miss: pm, skip: ps } = await collectImgs(fullPrev);
+          const prevObj = Object.assign({}, fullPrev, Object.keys(pi).length ? { imagenes: pi } : {});
           await fsMk(ROOT + '/respaldos', S.DIR);
           await fsWriteAtomic(ROOT + '/respaldos/notas-antes-restaurar-' + hoy() + '-' + Date.now() + '.json', JSON.stringify(prevObj), S.DIR, 'utf8');
           try {
@@ -761,7 +770,8 @@ export function stripImgs(p) {
 
 export async function crearLink(p) {
   if (typeof CompressionStream !== 'function') throw new Error('Navegador sin soporte para generar links');
-  const { pc, hadImg } = stripImgs(p);
+  const fullP = await hydrateProjectFullClone(p);
+  const { pc, hadImg } = stripImgs(fullP);
   const pkg = mkProjPkg(pc);
   const raw = new TextEncoder().encode(JSON.stringify(pkg));
   const cs = new CompressionStream('deflate-raw');
@@ -774,7 +784,8 @@ export async function crearLink(p) {
 }
 
 export async function crearLinkCorto(p) {
-  const { pc, hadImg } = stripImgs(p);
+  const fullP = await hydrateProjectFullClone(p);
+  const { pc, hadImg } = stripImgs(fullP);
   const pkg = mkProjPkg(pc);
   const bytes = await empacar(pkg);
   if (!(bytes && bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b)) throw new Error('Navegador sin soporte para comprimir links');

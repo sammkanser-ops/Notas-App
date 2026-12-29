@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.6.0`** modular Vite — Fase D.1 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.6.1`** modular Vite — Fase D.2 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -128,22 +128,26 @@
   - **Nuevo módulo `src/storage/parts.js`:** partición de `type: 'macro'` en `manifest.json` (con `mapsMeta`, `drawMeta`, `imgRefs`, `partHashes`, `schema: 2`), `matrix.json`, `map.<id>.json` (cabeceras `draw` sin `strokes`) y `draw.<fid>.json` reutilizando `encStroke`/`decStroke` (`journal.js`); extractor incremental `extractDirtyParts()` que omite lienzos `draw` intactos en `O(1)` (`drawFastSig`) incluso si un llamador legado invoca `save(pid)` sin `partKey`; helper `shouldPartNormal()` listo para proyectos normales `> 512 KB` a futuro.
   - **FS (`src/storage/fs.js` + `C:\notas-app-pc\main.js`):** `fs:readdir` en Electron ahora reporta `type: 'directory' | 'file'`; `fsLoad()` distingue subcarpetas `proyectos/<id>/`, ignora `*.legacy.json` sin borrarlos jamás, aplica `quarantineConflict` también dentro de `proyectos/<id>/` y recupera `proyectos/<id>/journal.ndjson` compactando solo las partes `draw:<fid>` tocadas; `fsFlush()` migra perezosamente a partes, verifica `manifest.json` y renombra el archivo único viejo a `<id>.legacy.json` (**0 `deleteFile`**), escribe solo partes sucias con `.bak` y `fsWriteAtomic` por parte, mueve partes eliminadas a `Notas/papelera/<id>/` y protege el GC de imágenes con `manifest.imgRefs`.
   - **Web (`src/storage/web.js`, IndexedDB `v2 → v3`):** actualización aditiva creando `parts` y `parts_bak` (`keyPath: ['pid', 'partKey']`) + `onversionchange`/`onblocked`; `projects` almacena solo `manifest` en Macros partidos conservando la copia legada en `projects_bak` al migrar; `save(pid, partKey)` propagado en `sheets.js`, `saveStrokeOp()` y `bench.js`; `codec.js` limpia `_parted`/`_imgRefs` al empacar `.knts` (`26/26` tests Vitest en verde). — Kai
+- **`v1.6.1` (Fase `D.2` — Carga perezosa *lazy* de manifiestos, mapas y lienzos):**
+  - **Arranque solo manifiestos (`src/storage/{parts,loader,fs,web}.js`, `src/core/model.js`):** `webLoad()` y `fsLoad()` leen únicamente los manifiestos de Macros partidos (**0 lecturas** de `parts`/`parts_bak` o `matrix.json`/`map.*.json`/`draw.*.json` al arrancar) y construyen *stubs* ligeros (`_lazy: true`, `_matrixLoaded: false`, mapas con `_loaded: false`, `_nodeCount`, `_imgRefs` por mapa y `_stats` para subtítulos de tarjeta e ícono `srvMinimapSvg()`). `norm()` preserva marcas lazy sin destruir partes no cargadas.
+  - **Hidratación bajo demanda (`src/storage/loader.js`, `src/ui/{menu,sheets}.js`, `src/matrix/matrix.js`):** `openP(p)` carga únicamente `matrix` + mapa activo (`ensureMatrixLoaded` + `ensureMapLoaded`); `mxSwitchMap()` carga el mapa destino al tocar su pestaña; `mkSheet()` y `mxOpenMicro()` cargan `draw.<fid>.json` solo al abrir la hoja de dibujo (`ensureDrawLoaded`, con deduplicación en vuelo y cancelación si la hoja se cierra antes de terminar).
+  - **Seguridad e invariantes en datos no cargados:** el replay de `journal.ndjson` / IDB `journal` al arrancar hidrata únicamente los `draw:<fid>` y padres referenciados, compacta y vuelve a dejar el Macro como *stub* (0 trazos perdidos); `extractDirtyParts()` y el GC de imágenes conservan intactas las partes no cargadas y `imgRefs` por mapa; `.knts` (`exportarProyecto`/`exportarRespaldo`/`restaurarRespaldo`/links), `aMdAsync()`, `copyProjectToMacro()` y `saveConflictAsCopy()` hidratan clones completos al vuelo (`buildFullCloneAsync` / `hydrateProjectFullClone`) sin mutar `p` ni fijar partes en RAM (`28/28` tests Vitest en verde). — Kai
 
-### Cómo correr `index dev-U/index-DEV-U.2.html` sin tocar datos reales ni publicar DEV
+### Cómo correr `index dev-U/index-DEV-U.3.html` sin tocar datos reales ni publicar DEV
 
 *(Regla DEV: subir `DEV_VER` en `src/core/state.js` en cada compilación DEV nueva dentro de `index dev-<Letra>/`; al cerrar la versión final, vaciar esa carpeta y pasar a la siguiente letra.)*
 
 | Plataforma | Cómo ejecutar el benchmark | Cómo volver a PROD (obligatorio antes de empaquetar) |
 |---|---|---|
-| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.2.html` directo en el navegador (usa `notas_dev_u2_db` y `notas_dev_u2_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
-| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.2.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U2\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
-| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.2.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
+| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.3.html` directo en el navegador (usa `notas_dev_u3_db` y `notas_dev_u3_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
+| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.3.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U3\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
+| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.3.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
-- **Pendientes próximos:** revisión de **Merit** sobre **Fase D.1 (`v1.6.0`)** + mediciones en `index-DEV-U.1.html` (editar 1 palabra `< 20 ms` Electron / `< 100 ms` Firefox, `< 5 %` bytes), `git push` de `D.1` tras aprobación de Merit y usuario, luego **D.2** (carga perezosa *lazy* + `webLoad()` solo manifiestos `< 1.5 s`) y **D.3** (caché LRU `MAX_MAPS_MEM`/`MAX_DRAWS_MEM`), seguido de **Fase E** (`.knts` binario/ZIP sin base64), pantalla de carga inicial y **B.4** («Abrir en app» en Android).
+- **`v1.6.0` (Fase D.1) cerrada y subida a `origin/main` (`40a893d`):** verificada con ganancias de `110×–259×` al editar 1 palabra en PC/Firefox.
+- **Pendientes próximos:** revisión de **Merit** sobre **Fase D.2 (`v1.6.1`)** + mediciones en `index dev-U/index-DEV-U.3.html` (arranque 202 proy. `< 1 500 ms` en Firefox y `openP()` a primer mapa `<= 300 ms`), `git push` de `D.2` tras aprobación de Merit y usuario, luego **D.3** (caché LRU `MAX_MAPS_MEM`/`MAX_DRAWS_MEM`), seguido de **Fase E** (`.knts` binario/ZIP sin base64), pantalla de carga inicial y **B.4** («Abrir en app» en Android).
 
 — Kai

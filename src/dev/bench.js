@@ -6,6 +6,7 @@ import { aviso, copiarTexto } from '../core/dom.js';
 import { mkMacro, mkMap, mkMatrix, norm } from '../core/model.js';
 import { buildJournalEntry } from '../storage/journal.js';
 import { collectImgs, fname, fsAbruptStopForTest, fsAppendJournal, fsFlush, fsLoad, fsMk, fsWriteAtomic, jname } from '../storage/fs.js';
+import { hydrateProjectFullClone } from '../storage/loader.js';
 import { devGetWebMemStats, save, saveStrokeOp, webAbruptStopForTest, webFlush, webLoad } from '../storage/web.js';
 import { desempacar, empacar, encDb, mkProjPkg, verifyKntsBytes } from '../knts/codec.js';
 import { tf } from '../map/engine.js';
@@ -1013,26 +1014,36 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   if (fs && S.FSOK) await fsFlush(true);
   else await webFlush(false);
 
-  // Metric 1: Cold open Macro -> first render of active map
+  // Metric 1: True cold lazy reload (manifest-only) + openP(mac) -> first render of active map (<= 300 ms goal)
+  step('Métrica 1/6: Recarga en frío (solo manifest) + apertura del Macro…');
+  await nextFrame();
+  if (fs && S.FSOK) {
+    fsAbruptStopForTest();
+    S.db = await fsLoad();
+    S.FSOK = true;
+  } else {
+    webAbruptStopForTest();
+    S.db = await webLoad();
+    S.webReady = true;
+  }
+  const coldMac = S.db.projects.find(p => p.id === mac.id) || mac;
   menu();
   await nextFrame();
-  step('Métrica 1/6: Apertura en frío del Macro…');
-  await nextFrame();
   const tOpen0 = performance.now();
-  openP(mac);
+  await openP(coldMac);
   await nextFrame();
   await nextFrame();
   const openMacroMs = performance.now() - tOpen0;
 
-  // Metric 2: Map switch (5 jumps across Servers)
+  // Metric 2: Map switch (5 jumps across Servers — lazy-loads each map on demand)
   step('Métrica 2/6: Cambio de mapa (×5 saltos entre Servers)…');
   await nextFrame();
-  const srvMaps = mac.maps.filter(m => !m.base);
+  const srvMaps = coldMac.maps.filter(m => !m.base);
   const jumpSamples = [];
   for (let j = 0; j < 5; j++) {
     const targetMp = srvMaps[(j + 1) % srvMaps.length];
     const tj0 = performance.now();
-    mxSwitchMap(targetMp.id);
+    await mxSwitchMap(targetMp.id);
     await nextFrame();
     jumpSamples.push(performance.now() - tj0);
   }
@@ -1041,9 +1052,10 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   // Metric 3: Small edit (1 word in 1 text node) + save
   step('Métrica 3/6: Edición pequeña (1 palabra) + guardado…');
   await nextFrame();
-  const activeMp = mac.maps.find(m => m.id === mac.activeMapId) || srvMaps[0];
+  const activeMp = coldMac.maps.find(m => m.id === coldMac.activeMapId) || srvMaps[0];
   const txtNode = (activeMp && activeMp.folders || []).find(f => f && f.kind === 'text');
-  const macroJsonBytes = JSON.stringify(mac).length;
+  const fullMacBaseline = await hydrateProjectFullClone(coldMac);
+  const macroJsonBytes = JSON.stringify(fullMacBaseline).length;
   if (txtNode) {
     txtNode.text = (txtNode.text || '') + ' editado';
     txtNode.html = (txtNode.html || '') + '<div>editado</div>';
@@ -1052,7 +1064,7 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const prevC = mPreEdit.lastCompact;
   const prevCnt = mPreEdit.compactCount;
   const tEdit0 = performance.now();
-  save(mac.id, 'map:' + activeMp.id);
+  save(coldMac.id, 'map:' + activeMp.id);
   if (fs && S.FSOK) await fsFlush(false);
   else await webFlush(false);
   const editWallMs = performance.now() - tEdit0;
@@ -1063,20 +1075,21 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const editBytes = editC && editC.bytes ? editC.bytes : macroJsonBytes;
   const editRewrittenPct = macroJsonBytes > 0 ? (editBytes / macroJsonBytes) * 100 : 100;
 
-  // Metric 4: Export / import .knts with all images (~6 MB raw)
+  // Metric 4: Export / import .knts hydrating on the fly without pinning parts in RAM
   step('Métrica 4/6: Exportar / importar .knts con imágenes…');
   await nextFrame();
+  const fullForExport = await hydrateProjectFullClone(coldMac);
   let imgsForPkg = gen.imgsDict;
   let imgSourceNote = 'diccionario sintético en RAM (Web)';
   if (fs && S.FSOK) {
-    const col = await collectImgs({ projects: [mac] }, { maxCount: 150, maxTotal: 45e6 });
+    const col = await collectImgs({ projects: [fullForExport] }, { maxCount: 150, maxTotal: 45e6 });
     imgsForPkg = col.imgs;
     imgSourceNote = 'disco real (collectImgs FS)';
   }
   let b64ImgBytes = 0;
   for (const v of Object.values(imgsForPkg)) b64ImgBytes += v.length;
   const rawImgBytes = Math.round(b64ImgBytes * 0.75);
-  const pkg = mkProjPkg(mac, imgsForPkg);
+  const pkg = mkProjPkg(fullForExport, imgsForPkg);
   const tPack0 = performance.now();
   const kntsBytesArr = await empacar(pkg);
   const kntsPackMs = performance.now() - tPack0;

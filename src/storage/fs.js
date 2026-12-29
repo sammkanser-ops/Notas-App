@@ -4,11 +4,15 @@ import { normRec, normTh } from '../core/color.js';
 import { allFolders, isMacro, norm } from '../core/model.js';
 import { applyJournalEntries, parseNdjsonJournal } from './journal.js';
 import {
-  assembleProjectFromParts,
-  buildPartStateFromLoaded,
+  assembleStubFromManifest,
+  buildPartStateFromManifest,
+  drawFastSig,
   extractDirtyParts,
   fileToPartKey,
   hashStr,
+  hydrateDrawIntoFolder,
+  hydrateMapIntoProject,
+  hydrateMatrixIntoProject,
   isLegacyProjectFile,
   partKeyToFile,
   safePartId,
@@ -192,6 +196,25 @@ async function moveToTrash(srcRel, pid, fileNm) {
   } catch (_) {}
 }
 
+export async function fsReadPart(pid, partKey) {
+  const fs = getFS();
+  if (!fs || !pid || !partKey) return null;
+  const fullDir = partDir(pid);
+  const relFile = partKeyToFile(partKey);
+  try {
+    const r = await fs.readFile({ path: fullDir + '/' + relFile, directory: S.DIR, encoding: 'utf8' });
+    return JSON.parse(r.data);
+  } catch (_) {}
+  try {
+    const r = await fs.readFile({ path: fullDir + '/' + relFile + '.bak', directory: S.DIR, encoding: 'utf8' });
+    S.fsNeedFix = true;
+    aviso('Recuperada parte ' + relFile + ' desde copia .bak');
+    return JSON.parse(r.data);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function loadPartedDir(dirName, dirMt, ioAcc) {
   const fs = getFS();
   const subRel = 'proyectos/' + dirName;
@@ -236,6 +259,7 @@ async function loadPartedDir(dirName, dirMt, ioAcc) {
     return null;
   };
 
+  // D.2 LAZY BOOT: Read ONLY manifest.json (0 map/matrix/draw reads at boot!)
   const mRes = await readJsonWithBak('manifest.json', dirName + '/manifest.json');
   if (!mRes || !mRes.obj || !mRes.obj.id) {
     if (namesSet.size > 0) {
@@ -268,28 +292,14 @@ async function loadPartedDir(dirName, dirMt, ioAcc) {
     }
   }
 
-  const partsMap = new Map();
-  let missingAnyPart = false;
-  for (const pk of partKeys) {
-    const pFile = partKeyToFile(pk);
-    const pRes = await readJsonWithBak(pFile, dirName + '/' + pFile);
-    if (pRes && pRes.obj && typeof pRes.obj === 'object') {
-      partsMap.set(pk, pRes.obj);
-    } else {
-      missingAnyPart = true;
-      S.fsImgGcBlocked = true;
-    }
-  }
-  if (missingAnyPart) {
-    aviso('Parte dañada o faltante en ' + (manifest.name || dirName) + ': limpieza de imágenes bloqueada.');
-  }
-
-  const p = assembleProjectFromParts(manifest, partsMap);
+  let p = assembleStubFromManifest(manifest);
   if (!p) {
     S.fsImgGcBlocked = true;
     return null;
   }
+  let partState = buildPartStateFromManifest(manifest, mRes.raw);
 
+  // D.2 Journal replay on unloaded draw:* — load ONLY the affected draw + parent map/matrix, compact, then re-stub!
   let hasJournal = false;
   const dirtyJournalParts = new Set();
   if (namesSet.has('journal.ndjson')) {
@@ -300,8 +310,38 @@ async function loadPartedDir(dirName, dirMt, ioAcc) {
       const tj0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       const { entries: jEntries } = parseNdjsonJournal(rawJ);
       if (jEntries.length) {
+        for (const e of jEntries) {
+          if (!e || !e.fid) continue;
+          const dm = (manifest.drawMeta && manifest.drawMeta[e.fid]) || null;
+          const targetMapId = e.mapId || (dm && dm.mapId) || null;
+          if (targetMapId) {
+            const mp = p.maps.find(m => m && m.id === targetMapId);
+            if (mp && mp._loaded === false) {
+              const mpPart = await fsReadPart(p.id, 'map:' + targetMapId);
+              hydrateMapIntoProject(p, targetMapId, mpPart, manifest.drawMeta);
+            }
+          } else if (p._matrixLoaded === false) {
+            const mxPart = await fsReadPart(p.id, 'matrix');
+            hydrateMatrixIntoProject(p, mxPart, manifest.drawMeta);
+          }
+          // Hydrate target draw folder before applying journal entry!
+          let targetF = null;
+          if (targetMapId) {
+            const mp = p.maps.find(m => m && m.id === targetMapId);
+            targetF = mp && (mp.folders || []).find(f => f && f.id === e.fid);
+          } else if (p.matrix && Array.isArray(p.matrix.blocks)) {
+            for (const b of p.matrix.blocks) {
+              if (b && b.mini && b.mini.folder && b.mini.folder.id === e.fid) { targetF = b.mini.folder; break; }
+            }
+          }
+          if (targetF && targetF._drawLoaded === false) {
+            const dpPart = await fsReadPart(p.id, 'draw:' + e.fid);
+            hydrateDrawIntoFolder(targetF, dpPart);
+            partState.drawSigs.set('draw:' + e.fid, drawFastSig(targetF));
+          }
+          dirtyJournalParts.add('draw:' + e.fid);
+        }
         applyJournalEntries(p, jEntries);
-        for (const e of jEntries) if (e && e.fid) dirtyJournalParts.add('draw:' + e.fid);
         hasJournal = true;
       } else {
         try { await fs.deleteFile({ path: fullDir + '/journal.ndjson', directory: S.DIR }); } catch (_) {}
@@ -313,7 +353,6 @@ async function loadPartedDir(dirName, dirMt, ioAcc) {
     } catch (_) {}
   }
 
-  const partState = buildPartStateFromLoaded(manifest, mRes.raw, partsMap, p);
   return { p, dirName, mt: dirMt || +(manifest.rev || 0), partState, hasJournal, dirtyJournalParts, manifestHash: partState.manifestHash };
 }
 
@@ -540,9 +579,15 @@ export async function fsLoad() {
     liveDrag: meta.liveDrag === false ? false : null,
   });
   S.lastImgs = new Set();
-  projects.forEach(p => allFolders(p).forEach(f => {
-    if (f && f.kind === 'img' && /^[\w-]+\.jpg$/.test(f.img)) S.lastImgs.add(f.img);
-  }));
+  projects.forEach(p => {
+    if (p && p._parted && Array.isArray(p._imgRefs)) {
+      p._imgRefs.forEach(img => { if (/^[\w-]+\.jpg$/.test(img)) S.lastImgs.add(img); });
+    } else {
+      allFolders(p).forEach(f => {
+        if (f && f.kind === 'img' && /^[\w-]+\.jpg$/.test(f.img)) S.lastImgs.add(f.img);
+      });
+    }
+  });
 
   const _tn0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
   const normalized = norm({
@@ -575,8 +620,10 @@ export async function fsLoad() {
           try { await fs.deleteFile({ path: partJname(p.id), directory: S.DIR }); } catch (_) {}
           S.lastParts.set(p.id, diff.nextState);
           S.lastF.set(p.id, { file: safePartId(p.id), parted: true, hash: diff.manifestHash });
-          p._parted = true;
-          p._imgRefs = diff.manifest.imgRefs;
+          // Re-stub back to lightweight lazy stub after compacting boot journal
+          const cleanStub = assembleStubFromManifest(diff.manifest);
+          const idxP = normalized.projects.indexOf(p);
+          if (cleanStub && idxP >= 0) normalized.projects[idxP] = cleanStub;
         } catch (_) {
           S.fsDirty.add(p.id);
           S.fsNeedFix = true;
