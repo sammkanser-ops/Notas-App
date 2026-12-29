@@ -6,7 +6,7 @@ import { aviso, copiarTexto } from '../core/dom.js';
 import { mkMacro, mkMap, mkMatrix, norm } from '../core/model.js';
 import { buildJournalEntry } from '../storage/journal.js';
 import { collectImgs, fname, fsAbruptStopForTest, fsAppendJournal, fsFlush, fsLoad, fsMk, fsWriteAtomic, jname } from '../storage/fs.js';
-import { hydrateProjectFullClone } from '../storage/loader.js';
+import { getLruStats, hydrateProjectFullClone, resetLruStatsForTest } from '../storage/loader.js';
 import { devGetWebMemStats, save, saveStrokeOp, webAbruptStopForTest, webFlush, webLoad } from '../storage/web.js';
 import { desempacar, empacar, encDb, mkProjPkg, verifyKntsBytes } from '../knts/codec.js';
 import { tf } from '../map/engine.js';
@@ -35,8 +35,11 @@ export const LOW_END_BUDGETS = {
 };
 
 export function evaluateUniBudgets(u) {
-  const memMB = u && typeof u.heapUsedMB === 'number' ? u.heapUsedMB : ((u && u.jsonMB) || 0);
-  const memSource = u && typeof u.heapUsedMB === 'number' ? 'JS Heap' : 'cota inferior JSON';
+  const heapVal = u && typeof u.cleanHeapMB === 'number'
+    ? u.cleanHeapMB
+    : (u && typeof u.heapUsedMB === 'number' ? u.heapUsedMB : null);
+  const memMB = heapVal !== null ? heapVal : ((u && u.jsonMB) || 0);
+  const memSource = heapVal !== null ? 'JS Heap' : 'cota inferior JSON';
   return {
     memMB,
     memSource,
@@ -1009,13 +1012,14 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   if (idx >= 0) S.db.projects[idx] = mac;
   else S.db.projects.unshift(mac);
 
+  const macroJsonBytes = JSON.stringify(mac).length;
   S.wbMetaDirty = true;
   save(mac.id);
   if (fs && S.FSOK) await fsFlush(true);
   else await webFlush(false);
 
   // Metric 1: True cold lazy reload (manifest-only) + openP(mac) -> first render of active map (<= 300 ms goal)
-  step('Métrica 1/6: Recarga en frío (solo manifest) + apertura del Macro…');
+  step('Métrica 1/7: Recarga en frío (solo manifest) + apertura del Macro…');
   await nextFrame();
   if (fs && S.FSOK) {
     fsAbruptStopForTest();
@@ -1029,14 +1033,17 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const coldMac = S.db.projects.find(p => p.id === mac.id) || mac;
   menu();
   await nextFrame();
+  resetLruStatsForTest();
   const tOpen0 = performance.now();
   await openP(coldMac);
   await nextFrame();
   await nextFrame();
   const openMacroMs = performance.now() - tOpen0;
+  const openMemSnap = await getMemorySnapshot();
+  const cleanHeapOpenMB = openMemSnap.heapUsedMB;
 
   // Metric 2: Map switch (5 jumps across Servers — lazy-loads each map on demand)
-  step('Métrica 2/6: Cambio de mapa (×5 saltos entre Servers)…');
+  step('Métrica 2/7: Cambio de mapa (×5 saltos entre Servers)…');
   await nextFrame();
   const srvMaps = coldMac.maps.filter(m => !m.base);
   const jumpSamples = [];
@@ -1049,13 +1056,27 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   }
   const jumpStats = summarizeSamples(jumpSamples);
 
-  // Metric 3: Small edit (1 word in 1 text node) + save
-  step('Métrica 3/6: Edición pequeña (1 palabra) + guardado…');
+  // Metric 3: LRU stability sweep — traverse all Server maps 3 full passes BEFORE .knts (clean Heap!)
+  step(`Métrica 3/7: Estabilidad LRU (${srvMaps.length} mapas × 3 vueltas = ${srvMaps.length * 3} saltos)…`);
+  await nextFrame();
+  const lruHeapPassesMB = [];
+  for (let pass = 0; pass < 3; pass++) {
+    for (let mIdx = 0; mIdx < srvMaps.length; mIdx++) {
+      await mxSwitchMap(srvMaps[mIdx].id);
+      await nextFrame();
+    }
+    const pSnap = await getMemorySnapshot();
+    lruHeapPassesMB.push(pSnap.heapUsedMB);
+  }
+  const lruAfter = getLruStats(coldMac);
+  const cleanMemSnap = await getMemorySnapshot();
+  const cleanHeapMB = cleanMemSnap.heapUsedMB;
+
+  // Metric 4: Small edit (1 word in 1 text node) + save
+  step('Métrica 4/7: Edición pequeña (1 palabra) + guardado…');
   await nextFrame();
   const activeMp = coldMac.maps.find(m => m.id === coldMac.activeMapId) || srvMaps[0];
   const txtNode = (activeMp && activeMp.folders || []).find(f => f && f.kind === 'text');
-  const fullMacBaseline = await hydrateProjectFullClone(coldMac);
-  const macroJsonBytes = JSON.stringify(fullMacBaseline).length;
   if (txtNode) {
     txtNode.text = (txtNode.text || '') + ' editado';
     txtNode.html = (txtNode.html || '') + '<div>editado</div>';
@@ -1075,8 +1096,8 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const editBytes = editC && editC.bytes ? editC.bytes : macroJsonBytes;
   const editRewrittenPct = macroJsonBytes > 0 ? (editBytes / macroJsonBytes) * 100 : 100;
 
-  // Metric 4: Export / import .knts hydrating on the fly without pinning parts in RAM
-  step('Métrica 4/6: Exportar / importar .knts con imágenes…');
+  // Metric 5: Export / import .knts hydrating on the fly without pinning parts in RAM
+  step('Métrica 5/7: Exportar / importar .knts con imágenes…');
   await nextFrame();
   const fullForExport = await hydrateProjectFullClone(coldMac);
   let imgsForPkg = gen.imgsDict;
@@ -1102,14 +1123,15 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   );
   const kntsUnpackMs = performance.now() - tUnp0;
 
-  // Metric 5: Memory (JS Heap + JSON lower bound) & low-end budgets
-  step('Métrica 5/6: Presupuesto de memoria (150 MB Redmi A7 / 400 MB PC 2016)…');
+  // Metric 6: Post-.knts peak heap (separated from clean lazy/LRU heap)
+  step('Métrica 6/7: Presupuesto de memoria (Heap limpio vs post-.knts)…');
   await nextFrame();
-  const memSnap = await getMemorySnapshot();
+  const postKntsSnap = await getMemorySnapshot();
+  const postKntsHeapMB = postKntsSnap.heapUsedMB;
   const jsonMB = macroJsonBytes / 1048576;
 
-  // Metric 6: Pan/zoom frames with 40 nodes + 40 cables visible
-  step('Métrica 6/6: Pan/zoom con 40 nodos + 40 cables visibles…');
+  // Metric 7: Pan/zoom frames with 40 nodes + 40 cables visible
+  step('Métrica 7/7: Pan/zoom con 40 nodos + 40 cables visibles…');
   await nextFrame();
   const tx0 = S.tx, ty0 = S.ty, z0 = S.z;
   const stopPan = startFrameMonitor();
@@ -1126,6 +1148,10 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
   const panRes = stopPan(`Pan/zoom Macro Uni (${mapCount}S)`);
   S.tx = tx0; S.ty = ty0; S.z = z0;
   tf(true);
+
+  const lruHeapDeltaMB = typeof lruHeapPassesMB[0] === 'number' && typeof lruHeapPassesMB[2] === 'number'
+    ? lruHeapPassesMB[2] - lruHeapPassesMB[0]
+    : null;
 
   const info = {
     variant: mapCount === 10 ? 'Macro Universitario Real (10S)' : `Macro Universitario ×${mapCount}`,
@@ -1149,8 +1175,18 @@ async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal
     kntsBytes,
     rawImgBytes,
     b64ImgBytes,
-    heapUsedMB: memSnap.heapUsedMB,
+    cleanHeapOpenMB,
+    cleanHeapMB,
+    postKntsHeapMB,
+    heapUsedMB: cleanHeapMB,
     jsonMB,
+    lruTotalSwitches: srvMaps.length * 3,
+    lruLoadedMapsAfter: lruAfter.loadedMaps,
+    lruTotalMaps: lruAfter.totalMaps,
+    lruMaxMaps: lruAfter.maxMaps,
+    lruEvictedMaps: lruAfter.evictedMaps,
+    lruHeapPassesMB,
+    lruHeapDeltaMB,
     panP95Ms: panRes.p95,
     panMaxMs: panRes.max,
     panOver33: panRes.over33,
@@ -1293,7 +1329,7 @@ async function runKillAndReloadTest() {
   const pass = actualCount === expectedCount && actualHash === expectedHash && journalCleaned;
   const res = {
     pass,
-    backend: fs && S.FSOK ? 'FS (' + S.DIR + ')' : 'Web (IndexedDB v2)',
+    backend: fs && S.FSOK ? 'FS (' + S.DIR + ')' : 'Web (IndexedDB v3)',
     expectedCount,
     actualCount,
     expectedHash,
@@ -1477,6 +1513,11 @@ async function buildReportText() {
     if (!b.panZoomOk) nextRecs.push('Fase B (índices en memoria)');
     if (imgPct >= 60 || u.kntsPackMs > 1500) nextRecs.push('Fase E (.knts binario/ZIP sin base64)');
     if (!b.openOk || !b.editMsOk || !b.editPctOk || !b.redmiA7Ok) nextRecs.push('Fase D (partes + carga perezosa + LRU)');
+    const lruPassesStr = Array.isArray(u.lruHeapPassesMB) && u.lruHeapPassesMB.some(v => typeof v === 'number')
+      ? u.lruHeapPassesMB.map(v => fmt(v, 1)).join(' → ') + ` MB (Δ ${typeof u.lruHeapDeltaMB === 'number' ? (u.lruHeapDeltaMB >= 0 ? '+' : '') + fmt(u.lruHeapDeltaMB, 1) : '—'} MB)`
+      : 'N/D (performance.memory no expuesto)';
+    const postKntsStr = typeof u.postKntsHeapMB === 'number' ? `${fmt(u.postKntsHeapMB, 1)} MB` : 'N/D';
+    const cleanOpenStr = typeof u.cleanHeapOpenMB === 'number' ? ` (al abrir: ${fmt(u.cleanHeapOpenMB, 1)} MB)` : '';
     lines.push(
       '',
       `--- 8. FASE A — ${u.variant.toUpperCase()} [${u.throttleLabel}] ---`,
@@ -1485,8 +1526,10 @@ async function buildReportText() {
       `2) Cambio de mapa (×5 saltos):           prom ${fmt(u.switchAvgMs, 1)} ms | peor ${fmt(u.switchMaxMs, 1)} ms`,
       `3) Edición 1 palabra + guardado:         hilo princ. ${fmt(u.editMainMs, 2)} ms ${tag(b.editMsOk)} (I/O ${fmt(u.editIoMs, 1)} ms) | reescrito ${fmt(u.editBytes / 1048576, 2)} MB (${fmt(u.editRewrittenPct, 1)}% del Macro ${tag(b.editPctOk)})`,
       `4) .knts con imgs:                       empacar ${fmt(u.kntsPackMs, 1)} ms | desempacar ${fmt(u.kntsUnpackMs, 1)} ms | .knts ${fmt(kntsMB, 2)} MB vs imgs ${fmt(rawImgMB, 2)} MB (${fmt(imgPct, 0)}% · overhead base64 +${fmt(b64OverMB, 2)} MB)`,
-      `5) Memoria (${b.memSource}):             ${fmt(b.memMB, 1)} MB (JSON Macro: ${fmt(u.jsonMB, 2)} MB) | Redmi A7 (<=150 MB): ${tag(b.redmiA7Ok)} | PC 2016 (<=400 MB): ${tag(b.pc2016Ok)}`,
+      `5) Memoria limpia (${b.memSource}):      ${fmt(b.memMB, 1)} MB${cleanOpenStr} | Redmi A7 (<=150 MB): ${tag(b.redmiA7Ok)} | PC 2016 (<=400 MB): ${tag(b.pc2016Ok)}`,
+      `   Pico post-.knts (base64, Fase E):     ${postKntsStr} (JSON Macro completo: ${fmt(u.jsonMB, 2)} MB)`,
       `6) Pan/zoom 40 nodos + 40 cables:        p95 ${fmt(u.panP95Ms, 1)} ms ${tag(b.panZoomOk)} | peor ${fmt(u.panMaxMs, 1)} ms | >33 ms: ${u.panOver33}/${u.panFrames} frames`,
+      `7) Estabilidad LRU (${u.mapCount} mapas × 3 vueltas = ${u.lruTotalSwitches || 0} saltos): en RAM ${u.lruLoadedMapsAfter != null ? u.lruLoadedMapsAfter + '/' + u.lruTotalMaps : '—'} (límite ${u.lruMaxMaps || '—'}, expulsados ${u.lruEvictedMaps != null ? u.lruEvictedMaps : '—'}) | Heap vueltas: ${lruPassesStr}`,
       `>>> Prioridades sugeridas por §6:        ${nextRecs.length ? nextRecs.join(' + ') : 'Todo dentro de presupuesto'}`,
     );
   }

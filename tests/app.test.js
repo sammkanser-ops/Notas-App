@@ -5,7 +5,19 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 
-import { S, TH0, DEF_FOL, KNTS_VER, MAX_PROJ_IMG } from '../src/core/state.js';
+import {
+  S,
+  TH0,
+  DEF_FOL,
+  KNTS_VER,
+  MAX_PROJ_IMG,
+  MAX_MAPS_MEM_MOBILE,
+  MAX_MAPS_MEM_PC,
+  MAX_DRAWS_MEM_MOBILE,
+  MAX_DRAWS_MEM_PC,
+  getMaxDrawsMem,
+  getMaxMapsMem,
+} from '../src/core/state.js';
 import { cleanHtml } from '../src/core/dom.js';
 import { h2v, v2h, normTh, mkColorPop, applyTheme } from '../src/core/color.js';
 import { mkMacro, norm, normFolder, normMatrix } from '../src/core/model.js';
@@ -26,7 +38,11 @@ import {
   ensureDrawLoaded,
   ensureMapLoaded,
   ensureMatrixLoaded,
+  evictLruDraws,
+  evictLruMaps,
+  getLruStats,
   hydrateProjectFullClone,
+  resetLruStatsForTest,
 } from '../src/storage/loader.js';
 import {
   fname,
@@ -1759,6 +1775,186 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
       HTMLCanvasElement.prototype.getContext = prevCtx;
     }
   });
+
+  it('Fase D.3 (LRU Maps — FS): enforces MAX_MAPS_MEM (2 mobile / 4 PC), flushes dirty map before evicting, protects open sheets & fsErr, clears caches, and survives 10-map x 3-pass sweep', async () => {
+    expect(MAX_MAPS_MEM_MOBILE).toBe(2);
+    expect(MAX_MAPS_MEM_PC).toBe(4);
+    expect(MAX_DRAWS_MEM_MOBILE).toBe(2);
+    expect(MAX_DRAWS_MEM_PC).toBe(4);
+    const prevW = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 640, configurable: true });
+    expect(getMaxMapsMem()).toBe(2);
+    expect(getMaxDrawsMem()).toBe(2);
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+    expect(getMaxMapsMem()).toBe(4);
+    expect(getMaxDrawsMem()).toBe(4);
+    Object.defineProperty(window, 'innerWidth', { value: prevW, configurable: true });
+
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    // 10-Server Macro (11 maps) migrated to parted FS
+    const uni = genUniMacroProject(10, 0x5531d301, { skipImages: true });
+    const srcMac = norm({ tags: [], projects: [uni.project] }).projects[0];
+    srcMac.id = 'mac_d3_lru';
+    srcMac.maps[1].folders.push({ id: 'img_lru_m1', kind: 'img', name: 'ImgM1', color: '#3ddc97', img: 'lru_m1.jpg', th: '', w: 200, h: 150, x: 48, y: 48, ins: 2, outs: 2, sheet: 'closed' });
+    mfs.putRaw('Notas/proyectos/' + fname(srcMac), JSON.stringify(srcMac));
+    mfs.putRaw('Notas/imagenes/lru_m1.jpg', btoa('jpeg_lru_m1'));
+
+    S.db = await fsLoad();
+    S.FSOK = true;
+    save(srcMac.id);
+    await fsFlush(false);
+
+    // Cold lazy reload
+    fsAbruptStopForTest();
+    S.db = await fsLoad();
+    S.FSOK = true;
+    const rp = S.db.projects[0];
+    S.cur = rp;
+
+    let txtCacheClears = 0;
+    const prevClearTxt = S.fn.clearTxtCache;
+    S.fn.clearTxtCache = () => { txtCacheClears++; };
+    resetLruStatsForTest();
+    try {
+      // Seed image cache for Map 1, then run 10 maps x 3 passes = 30 switches under mobile limit (maxMaps: 2)
+      S.imc.set('lru_m1.jpg', 'data:image/jpeg;base64,fake');
+      const srvMaps = rp.maps.filter(m => !m.base);
+      expect(srvMaps.length).toBe(10);
+      for (let pass = 0; pass < 3; pass++) {
+        for (const mp of srvMaps) {
+          rp.activeMapId = mp.id;
+          await ensureMapLoaded(rp, mp.id, { maxMaps: 2 });
+          const st = getLruStats(rp);
+          expect(st.loadedMaps).toBeLessThanOrEqual(2);
+        }
+      }
+      expect(getLruStats(rp).evictedMaps).toBeGreaterThanOrEqual(28);
+      expect(txtCacheClears).toBeGreaterThan(0);
+      // Map 1 was evicted -> folders === null, _loaded === false, S.imc pruned, srvMinimapSvg still works!
+      expect(rp.maps[1]._loaded).toBe(false);
+      expect(rp.maps[1].folders).toBeNull();
+      expect(S.imc.has('lru_m1.jpg')).toBe(false);
+      expect(srvMinimapSvg(rp.maps[1])).not.toContain('Sin nodos');
+
+      // Dirty map flush-before-evict guarantee: edit Map 1 WITHOUT manual fsFlush(), then visit 3 other maps
+      rp.activeMapId = rp.maps[1].id;
+      await ensureMapLoaded(rp, rp.maps[1].id, { maxMaps: 2 });
+      const m1Txt = rp.maps[1].folders.find(f => f.kind === 'text');
+      const origText = m1Txt.text;
+      m1Txt.text = origText + ' GUARDADO_ANTES_DE_EXPULSAR';
+      save(rp.id, 'map:' + rp.maps[1].id);
+      expect(S.fsDirty.has(rp.id)).toBe(true);
+
+      for (const idx of [2, 3, 4]) {
+        rp.activeMapId = rp.maps[idx].id;
+        await ensureMapLoaded(rp, rp.maps[idx].id, { maxMaps: 2 });
+      }
+      expect(rp.maps[1]._loaded).toBe(false);
+      expect(rp.maps[1].folders).toBeNull();
+
+      // Re-load Map 1 -> edited text MUST be intact on disk!
+      rp.activeMapId = rp.maps[1].id;
+      await ensureMapLoaded(rp, rp.maps[1].id, { maxMaps: 2 });
+      expect(rp.maps[1].folders.find(f => f.id === m1Txt.id).text).toBe(origText + ' GUARDADO_ANTES_DE_EXPULSAR');
+
+      // Protect open sheet in S.shC -> never evicted even if over limit
+      const protectedFolder = rp.maps[1].folders[0];
+      S.shC.set(protectedFolder.id, { f: protectedFolder, mode: 'full', el: document.createElement('div') });
+      rp.activeMapId = rp.maps[5].id;
+      await ensureMapLoaded(rp, rp.maps[5].id, { maxMaps: 1 });
+      expect(rp.maps[1]._loaded).toBe(true);
+      S.shC.clear();
+
+      // Protect dirty map when fsErr === true (flush blocked) -> never evicted!
+      rp.activeMapId = rp.maps[6].id;
+      await ensureMapLoaded(rp, rp.maps[6].id, { maxMaps: 2 });
+      const m6Txt = rp.maps[6].folders.find(f => f.kind === 'text');
+      m6Txt.text += ' NO_EXPULSAR_SIN_FLUSH';
+      S.fsDirty.add(rp.id);
+      S.fsErr = true;
+      rp.activeMapId = rp.maps[7].id;
+      await ensureMapLoaded(rp, rp.maps[7].id, { maxMaps: 1 });
+      expect(rp.maps[6]._loaded).toBe(true);
+      expect(rp.maps[6].folders.find(f => f.id === m6Txt.id).text).toContain('NO_EXPULSAR_SIN_FLUSH');
+      S.fsErr = false;
+      await fsFlush(false);
+    } finally {
+      S.fn.clearTxtCache = prevClearTxt;
+      S.shC.clear();
+      S.fsErr = false;
+      S.cur = null;
+    }
+  });
+
+  it('Fase D.3 (LRU Draws — Web IDB): enforces MAX_DRAWS_MEM, flushes dirty draw journal before evicting, protects open draw sheet, and cleans S.undoC', async () => {
+    const fidb = createFakeIndexedDB();
+    globalThis.indexedDB = fidb;
+
+    const uni = genUniMacroProject(2, 0x5531d302, { skipImages: true });
+    const srcMac = norm({ tags: [], projects: [uni.project] }).projects[0];
+    srcMac.id = 'wmac_d3_lru';
+
+    S.db = await webLoad();
+    S.webReady = true;
+    S.db.projects.push(srcMac);
+    save(srcMac.id);
+    await webFlush(false);
+
+    webAbruptStopForTest();
+    S.db = await webLoad();
+    S.webReady = true;
+    const rp = S.db.projects[0];
+    S.cur = rp;
+    rp.activeMapId = rp.maps[1].id;
+    await ensureMapLoaded(rp, rp.maps[1].id, { maxMaps: 2 });
+
+    const draws = rp.maps[1].folders.filter(f => f.kind === 'draw');
+    expect(draws.length).toBe(9);
+    resetLruStatsForTest();
+
+    // Load 4 draws sequentially with maxDraws: 2 -> only <= 2 remain loaded, older get strokes === null & undoC cleared
+    for (let i = 0; i < 4; i++) {
+      await ensureDrawLoaded(rp, draws[i], { maxDraws: 2 });
+      S.undoC.set(draws[i].id, { u: ['snap'], r: [] });
+      expect(getLruStats(rp).loadedDraws).toBeLessThanOrEqual(2);
+    }
+    expect(draws[0]._drawLoaded).toBe(false);
+    expect(draws[0].strokes).toBeNull();
+    expect(S.undoC.has(draws[0].id)).toBe(false);
+    expect(draws[1]._drawLoaded).toBe(false);
+    expect(draws[1].strokes).toBeNull();
+    expect(draws[2]._drawLoaded).toBe(true);
+    expect(draws[3]._drawLoaded).toBe(true);
+
+    // Protect open draw sheet in S.shC (draws[2]) while loading draws[4] & draws[5]
+    S.shC.set(draws[2].id, { f: draws[2], mode: 'full', el: document.createElement('div') });
+    await ensureDrawLoaded(rp, draws[4], { maxDraws: 2 });
+    await ensureDrawLoaded(rp, draws[5], { maxDraws: 2 });
+    expect(draws[2]._drawLoaded).toBe(true);
+    expect(draws[2].strokes.length).toBeGreaterThan(0);
+    S.shC.clear();
+
+    // Dirty draw journal flush-before-evict: append uncompacted stroke on draws[4], then load draws[6] & draws[7]
+    const d4 = draws[4];
+    await ensureDrawLoaded(rp, d4, { maxDraws: 2 });
+    const d4Before = d4.strokes.length;
+    const newSt = { c: '#ff009e', w: 3, p: [[11, 22], [33, 44]] };
+    d4.strokes.push(newSt);
+    await saveStrokeOp(d4, { op: 'stroke_add', stroke: newSt });
+
+    await ensureDrawLoaded(rp, draws[6], { maxDraws: 2 });
+    await ensureDrawLoaded(rp, draws[7], { maxDraws: 2 });
+    expect(d4._drawLoaded).toBe(false);
+    expect(d4.strokes).toBeNull();
+
+    // Re-load d4 -> journal was compacted before eviction, 0 lost strokes!
+    await ensureDrawLoaded(rp, d4, { maxDraws: 2 });
+    expect(d4.strokes.length).toBe(d4Before + 1);
+    S.undoC.clear();
+    S.cur = null;
+  });
 });
 
 describe('menu FAB (+) hitbox guard (v1.5.1)', () => {
@@ -1854,7 +2050,7 @@ describe('built singlefile index.html', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.6\.1'/);
+    expect(built).toMatch(/const APP_VER='1\.6\.2'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV_BUILD__|__DEV__|\[DEV/);
@@ -1876,17 +2072,20 @@ describe('built singlefile index.html', () => {
     dom.window.close();
   });
 
-  it('builds isolated index dev-U/index-DEV-U.3.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
-    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.3.html');
+  it('builds isolated index dev-U/index-DEV-U.4.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
+    const devPath = path.join(root, 'index dev-U', 'index-DEV-U.4.html');
     expect(fs.existsSync(devPath)).toBe(true);
     const devHtml = fs.readFileSync(devPath, 'utf8');
-    expect(devHtml).toContain('<title>[DEV U.3] Notas</title>');
-    expect(devHtml).toContain('DEV U.3 · NO USAR CON DATOS REALES');
-    expect(devHtml).toContain('1.6.1-dev-U.3');
-    expect(devHtml).toContain('notas_dev_u3');
-    expect(devHtml).toContain('notas_dev_u3_db');
-    expect(devHtml).toContain('Notas_DEV_U3');
-    expect(devHtml).toContain('notas_dev_u3_sync');
+    expect(devHtml).toContain('<title>[DEV U.4] Notas</title>');
+    expect(devHtml).toContain('DEV U.4 · NO USAR CON DATOS REALES');
+    expect(devHtml).toContain('1.6.2-dev-U.4');
+    expect(devHtml).toContain('notas_dev_u4');
+    expect(devHtml).toContain('notas_dev_u4_db');
+    expect(devHtml).toContain('Notas_DEV_U4');
+    expect(devHtml).toContain('notas_dev_u4_sync');
+    // Kill & Reload label updated from v2 to v3
+    expect(devHtml).toContain('Web (IndexedDB v3)');
+    expect(devHtml).not.toContain('Web (IndexedDB v2)');
     // Must NEVER expose Electron sync-web.js marker or active PROD storage keys
     expect(devHtml).not.toMatch(/<!--\s*const APP_VER=/);
     expect(devHtml).not.toContain('notas_v1');
@@ -1958,5 +2157,11 @@ describe('built singlefile index.html', () => {
     expect(fbB.memSource).toBe('cota inferior JSON');
     expect(fbB.redmiA7Ok).toBe(false);
     expect(fbB.pc2016Ok).toBe(false);
+
+    // D.3: cleanHeapMB is preferred over post-.knts heap spike for steady-state Macro budget
+    const cleanB = evaluateUniBudgets({ cleanHeapMB: 8.4, postKntsHeapMB: 420, heapUsedMB: 420, jsonMB: 10, openMacroMs: 120, editMainMs: 2, editRewrittenPct: 1.1, panP95Ms: 16.7 });
+    expect(cleanB.memMB).toBe(8.4);
+    expect(cleanB.redmiA7Ok).toBe(true);
+    expect(cleanB.pc2016Ok).toBe(true);
   });
 });

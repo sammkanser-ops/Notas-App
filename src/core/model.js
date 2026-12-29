@@ -72,14 +72,18 @@ export function normFolder(f) {
   f.x = Math.max(0, Math.min(5000 - _fw, +f.x || 0));
   f.y = Math.max(0, Math.min(5000 - _fh, +f.y || 0));
   if (f.kind === 'draw') {
-    f.strokes = (Array.isArray(f.strokes) ? f.strokes : []).filter(s => s && Array.isArray(s.p) && s.p.length && s.p.every(q => Array.isArray(q) && isFinite(q[0]) && isFinite(q[1])));
-    f.strokes.forEach(s => {
-      s.c = _cc(s.c, '#000000');
-      s.w = Math.max(0.5, Math.min(200, +s.w || 2));
-      if (s.a != null) s.a = Math.max(1, Math.min(100, +s.a || 100));
-      if (s.m) s.m = 1;
-      else delete s.m;
-    });
+    if (f._drawLoaded === false) {
+      if (f.strokes !== null) f.strokes = [];
+    } else {
+      f.strokes = (Array.isArray(f.strokes) ? f.strokes : []).filter(s => s && Array.isArray(s.p) && s.p.length && s.p.every(q => Array.isArray(q) && isFinite(q[0]) && isFinite(q[1])));
+      f.strokes.forEach(s => {
+        s.c = _cc(s.c, '#000000');
+        s.w = Math.max(0.5, Math.min(200, +s.w || 2));
+        if (s.a != null) s.a = Math.max(1, Math.min(100, +s.a || 100));
+        if (s.m) s.m = 1;
+        else delete s.m;
+      });
+    }
     if (f.pen && typeof f.pen === 'object') {
       f.pen.c = _cc(f.pen.c, '#000000');
       f.pen.w = Math.max(0.5, Math.min(60, +f.pen.w || 2));
@@ -272,9 +276,9 @@ export function norm(d) {
             _loaded: false,
             _nodeCount: typeof mp._nodeCount === 'number' ? mp._nodeCount : 0,
             _imgRefs: Array.isArray(mp._imgRefs) ? mp._imgRefs.slice() : null,
-            folders: [],
-            links: [],
-            groups: [],
+            folders: mp.folders === null ? null : [],
+            links: mp.links === null ? null : [],
+            groups: mp.groups === null ? null : [],
           };
         }
         const outMp = {

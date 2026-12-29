@@ -704,6 +704,35 @@ export async function buildFullCloneAsync(p, loadPartFn) {
   return normalized || clone;
 }
 
+export function evictDrawData(f) {
+  if (!f || f.kind !== 'draw' || f._drawLoaded === false) return false;
+  f._strokeCount = Array.isArray(f.strokes) ? f.strokes.length : (f._strokeCount || 0);
+  f.strokes = null;
+  f._drawLoaded = false;
+  delete f._lruAt;
+  return true;
+}
+
+export function evictMapData(p, mp) {
+  if (!p || !mp || mp._loaded === false) return { evicted: false, drawIds: [], imgRefs: [] };
+  const drawIds = [];
+  if (Array.isArray(mp.folders)) {
+    for (const f of mp.folders) {
+      if (f && f.kind === 'draw' && f.id) drawIds.push(f.id);
+    }
+  }
+  const imgRefs = collectMapImgRefs(mp);
+  mp._nodeCount = Array.isArray(mp.folders) ? mp.folders.length : (mp._nodeCount || 0);
+  mp._imgRefs = imgRefs;
+  mp.folders = null;
+  mp.groups = null;
+  mp.links = null;
+  mp._loaded = false;
+  delete mp._lruAt;
+  p._unloadedMaps = true;
+  return { evicted: true, drawIds, imgRefs };
+}
+
 export function verifyManifestConsistency(manifest, expectedPartKeys, readBackManifest) {
   if (!readBackManifest || typeof readBackManifest !== 'object') return false;
   if (readBackManifest.id !== manifest.id || readBackManifest.schema !== PARTS_SCHEMA) return false;

@@ -4,7 +4,7 @@ import { _cc, isMacro, isMx, isPhone, mkMap, mxMapById, norm, normFolder, normMa
 import { save } from '../storage/web.js';
 import { withBusy } from '../storage/busy.js';
 import { fsMk, fsWriteAtomic } from '../storage/fs.js';
-import { ensureDrawLoaded, ensureMapLoaded, ensureMatrixLoaded, hydrateProjectFullClone } from '../storage/loader.js';
+import { ensureDrawLoaded, ensureMapLoaded, ensureMatrixLoaded, evictLruMaps, hydrateProjectFullClone, touchMapLru } from '../storage/loader.js';
 import { desempacar, isKntsProj } from '../knts/codec.js';
 import { draw, syncMapConn, tf } from '../map/engine.js';
 
@@ -223,8 +223,10 @@ export async function mxSwitchMap(id) {
   if (S.fn.flushAllTxt) S.fn.flushAllTxt();
   S.mapConnFrom = null;
   if (p._parted && mp._loaded === false) {
-    await ensureMapLoaded(p, mp.id);
+    await ensureMapLoaded(p, mp.id, { skipEvict: true });
     if (S.cur !== p) return;
+  } else if (p._parted) {
+    touchMapLru(p, mp.id);
   }
   if (S.cur.activeMapId !== mp.id) {
     const prev = mxMapById(S.cur.activeMapId);
@@ -235,6 +237,7 @@ export async function mxSwitchMap(id) {
     if (!S.macRo) save(p.id, 'manifest');
     draw();
   }
+  if (p._parted) await evictLruMaps(p, { protectMapId: mp.id });
   syncMapConn();
   mxSyncSel();
   mxTabs();

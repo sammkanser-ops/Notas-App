@@ -1,16 +1,30 @@
 const _IS_DEV = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__;
-export const DEV_VER = 'U.3';
-export const K = _IS_DEV ? 'notas_dev_u3' : 'notas_v1';
-export const ROOT = _IS_DEV ? 'Notas_DEV_U3' : 'Notas';
-export const IDB_NAME = _IS_DEV ? 'notas_dev_u3_db' : 'notas_db_v1';
-export const SYNC_CH = _IS_DEV ? 'notas_dev_u3_sync' : 'notas_v1_sync';
+export const DEV_VER = 'U.4';
+export const K = _IS_DEV ? 'notas_dev_u4' : 'notas_v1';
+export const ROOT = _IS_DEV ? 'Notas_DEV_U4' : 'Notas';
+export const IDB_NAME = _IS_DEV ? 'notas_dev_u4_db' : 'notas_db_v1';
+export const SYNC_CH = _IS_DEV ? 'notas_dev_u4_sync' : 'notas_v1_sync';
 export const IMG = 'imagenes';
-const PROD_APP_VER = '1.6.1';
+const PROD_APP_VER = '1.6.2';
 export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-' + DEV_VER : PROD_APP_VER;
 export const PATCH = [
-  'Carga perezosa (Fase D.2) para Macroproyectos: al iniciar la app solo se leen los manifiestos ligeros, al abrir un Macro solo se carga la matriz y el mapa activo, y cada lienzo de dibujo se carga al abrir su hoja.',
-  'Apertura global en web y apertura de Macroproyectos mucho más rápidas con menor consumo inicial de memoria.',
+  'Caché LRU automática (Fase D.3) para Macroproyectos: descarga automáticamente mapas y lienzos inactivos para mantener la memoria estable en equipos de gama baja, sin expulsar nunca hojas abiertas ni cambios sin guardar.',
+  'Cierre completo de la Fase D: partes en disco/IDB v3, carga perezosa de manifiestos y límite de memoria por dispositivo.',
 ];
+
+// Fase D.3 — Límites LRU de mapas y lienzos cargados simultáneamente en RAM por Macro
+export const MAX_MAPS_MEM_MOBILE = 2;
+export const MAX_MAPS_MEM_PC = 4;
+export const MAX_DRAWS_MEM_MOBILE = 2;
+export const MAX_DRAWS_MEM_PC = 4;
+export const isCompactLruDevice = () => {
+  if (typeof window === 'undefined') return false;
+  const narrow = typeof innerWidth === 'number' && innerWidth > 0 && innerWidth < 1000;
+  const touch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+  return narrow || touch;
+};
+export const getMaxMapsMem = () => (isCompactLruDevice() ? MAX_MAPS_MEM_MOBILE : MAX_MAPS_MEM_PC);
+export const getMaxDrawsMem = () => (isCompactLruDevice() ? MAX_DRAWS_MEM_MOBILE : MAX_DRAWS_MEM_PC);
 
 export const KNTS_VER = 2;
 export const MAX_KNTS_READ = 65 * 1024 * 1024;

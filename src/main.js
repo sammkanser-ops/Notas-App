@@ -5,7 +5,7 @@ import { applyTheme, checkPatch } from './core/color.js';
 import { load, save, webFlush, webLoad } from './storage/web.js';
 import { fsAppendJournal, fsFlush, fsLoad, fsSchedule, setupAndroidListeners } from './storage/fs.js';
 import { abrirArchivoUri, abrirLink, exportarRespaldo, hasPendingLink } from './knts/codec.js';
-import { drawG, initMapEvents, ovSched, selPos, syncSel, tileDirtyAll } from './map/engine.js';
+import { clearTxtCache, drawG, initMapEvents, ovSched, selPos, syncSel, tileDirtyAll } from './map/engine.js';
 import { fls, initMatrixEvents, mxRefreshActiveSrv, mxSyncSel } from './matrix/matrix.js';
 import { flo, flushAllTxt, fpClose, initSheetsAndToolbar, isTxt, openFull, sheets } from './ui/sheets.js';
 import { initMenuEvents, menu, openP, setFabOpen } from './ui/menu.js';
@@ -30,6 +30,7 @@ Object.assign(S.fn, {
   exportarRespaldo,
   abrirArchivoUri,
   tileDirtyAll,
+  clearTxtCache,
   ovSched,
   drawG,
   selPos,

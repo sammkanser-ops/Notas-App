@@ -44,6 +44,9 @@ export const getWebProjRev = pid => projRevs.get(pid) || 0;
 export const getWebPartState = pid => webPartStates.get(pid) || null;
 export const getTabId = () => TAB_ID;
 export const webHasPendingWork = () => !!(S.wbDirty || S.wbDirtyPids.size || S.wbDirtyParts.size || S.wbDeletedPids.size || S.wbMetaDirty || wbJnlMem.length);
+export const webHasPendingJournal = pid => (pid
+  ? (wbJnlCount.get(pid) || 0) > 0 || wbJnlMem.some(e => e && e.pid === pid)
+  : wbJnlMem.length > 0 || [...wbJnlCount.values()].some(v => v > 0));
 
 export function devGetWebMemStats() {
   if (!(typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__)) return { count: 0, bytes: 0 };

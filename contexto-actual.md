@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.6.1`** modular Vite — Fase D.2 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.6.2`** modular Vite — Fase D.3 — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -132,22 +132,26 @@
   - **Arranque solo manifiestos (`src/storage/{parts,loader,fs,web}.js`, `src/core/model.js`):** `webLoad()` y `fsLoad()` leen únicamente los manifiestos de Macros partidos (**0 lecturas** de `parts`/`parts_bak` o `matrix.json`/`map.*.json`/`draw.*.json` al arrancar) y construyen *stubs* ligeros (`_lazy: true`, `_matrixLoaded: false`, mapas con `_loaded: false`, `_nodeCount`, `_imgRefs` por mapa y `_stats` para subtítulos de tarjeta e ícono `srvMinimapSvg()`). `norm()` preserva marcas lazy sin destruir partes no cargadas.
   - **Hidratación bajo demanda (`src/storage/loader.js`, `src/ui/{menu,sheets}.js`, `src/matrix/matrix.js`):** `openP(p)` carga únicamente `matrix` + mapa activo (`ensureMatrixLoaded` + `ensureMapLoaded`); `mxSwitchMap()` carga el mapa destino al tocar su pestaña; `mkSheet()` y `mxOpenMicro()` cargan `draw.<fid>.json` solo al abrir la hoja de dibujo (`ensureDrawLoaded`, con deduplicación en vuelo y cancelación si la hoja se cierra antes de terminar).
   - **Seguridad e invariantes en datos no cargados:** el replay de `journal.ndjson` / IDB `journal` al arrancar hidrata únicamente los `draw:<fid>` y padres referenciados, compacta y vuelve a dejar el Macro como *stub* (0 trazos perdidos); `extractDirtyParts()` y el GC de imágenes conservan intactas las partes no cargadas y `imgRefs` por mapa; `.knts` (`exportarProyecto`/`exportarRespaldo`/`restaurarRespaldo`/links), `aMdAsync()`, `copyProjectToMacro()` y `saveConflictAsCopy()` hidratan clones completos al vuelo (`buildFullCloneAsync` / `hydrateProjectFullClone`) sin mutar `p` ni fijar partes en RAM (`28/28` tests Vitest en verde). — Kai
+- **`v1.6.2` (Fase `D.3` — Caché LRU automática + medición de Heap limpio y estabilidad de 3 vueltas):**
+  - **Límites LRU por dispositivo (`src/core/state.js`):** `MAX_MAPS_MEM = 2` / `MAX_DRAWS_MEM = 2` en teléfono/tablet (`< 1000 px` o `maxTouchPoints > 0`) y `4` / `4` en PC (`getMaxMapsMem()` / `getMaxDrawsMem()`).
+  - **Expulsión segura y limpieza de cachés (`src/storage/{loader,parts,fs,web}.js`, `src/matrix/matrix.js`, `src/ui/sheets.js`, `src/main.js`):** `evictLruMaps()` y `evictLruDraws()` ordenan por recencia (`_lruAt`), nunca expulsan el mapa activo, hojas abiertas en pantalla (`S.shC` / `S.MX.openMicro`), proyectos pausados por conflicto (`S.wbPausedPids`) ni en modo solo lectura (`S.fsErr`); ante una parte sucia (`dirty` o diario pendiente), esperan su `flush` primero y abortan la expulsión si sigue sucia (0 pérdidas). Al expulsar liberan `mp.folders = null` / `mp.groups = null` / `mp.links = null` (`_loaded = false`) y `f.strokes = null` (`_drawLoaded = false`), limpian `clearTxtCache()`, `S.undoC` e imágenes huérfanas en `S.imc` preservando `_nodeCount` e `_imgRefs`.
+  - **Benchmark DEV (`src/dev/bench.js`, `index dev-U/index-DEV-U.4.html`):** corregida etiqueta `Web (IndexedDB v3)` en Kill & Reload; Fase A registra ahora el **JS Heap limpio (lazy/LRU)** por separado del pico **post-`.knts` (base64, Fase E)** e incluye barrido de estabilidad LRU recorriendo todos los mapas del Macro **3 vueltas completas** (`30/30` tests Vitest en verde). — Kai
 
-### Cómo correr `index dev-U/index-DEV-U.3.html` sin tocar datos reales ni publicar DEV
+### Cómo correr `index dev-U/index-DEV-U.4.html` sin tocar datos reales ni publicar DEV
 
 *(Regla DEV: subir `DEV_VER` en `src/core/state.js` en cada compilación DEV nueva dentro de `index dev-<Letra>/`; al cerrar la versión final, vaciar esa carpeta y pasar a la siguiente letra.)*
 
 | Plataforma | Cómo ejecutar el benchmark | Cómo volver a PROD (obligatorio antes de empaquetar) |
 |---|---|---|
-| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.3.html` directo en el navegador (usa `notas_dev_u3_db` y `notas_dev_u3_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
-| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.3.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U3\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
-| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.3.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
+| **Web (PC / móvil)** | Abrir `index dev-U/index-DEV-U.4.html` directo en el navegador (usa `notas_dev_u4_db` y `notas_dev_u4_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
+| **PC (Electron)** | Copiar `index dev-U\index-DEV-U.4.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U4\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
+| **Tablet (Android APK)** | Copiar `index dev-U\index-DEV-U.4.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
-- **`v1.6.0` (Fase D.1) cerrada y subida a `origin/main` (`40a893d`):** verificada con ganancias de `110×–259×` al editar 1 palabra en PC/Firefox.
-- **Pendientes próximos:** revisión de **Merit** sobre **Fase D.2 (`v1.6.1`)** + mediciones en `index dev-U/index-DEV-U.3.html` (arranque 202 proy. `< 1 500 ms` en Firefox y `openP()` a primer mapa `<= 300 ms`), `git push` de `D.2` tras aprobación de Merit y usuario, luego **D.3** (caché LRU `MAX_MAPS_MEM`/`MAX_DRAWS_MEM`), seguido de **Fase E** (`.knts` binario/ZIP sin base64), pantalla de carga inicial y **B.4** («Abrir en app» en Android).
+- **`v1.6.1` (Fase D.2) cerrada y subida a `origin/main` (`7155976`):** `fsLoad` `128.4 ms` (~6×), `webLoad` `105 ms`, apertura Macro `10S` `57–178 ms`, JS Heap limpio `3.4–5.7 MB`.
+- **Pendientes próximos:** revisión de **Merit** sobre **Fase D.3 (`v1.6.2`)** + verificación de estabilidad LRU (10 mapas × 3 vueltas en `index dev-U/index-DEV-U.4.html`), `git push` de `D.3` tras aprobación de Merit y usuario, luego **Fase E** (`.knts` binario/ZIP sin base64 para eliminar el pico de `336–472 MB`), pantalla de carga inicial y **B.4** («Abrir en app» en Android).
 
 — Kai

@@ -34,7 +34,8 @@ export const partDir = pid => ROOT + '/proyectos/' + safePartId(pid);
 export const partJname = pid => partDir(pid) + '/journal.ndjson';
 const isTmpName = nm => /\.tmp(\.[A-Za-z0-9_-]+)*$/i.test(String(nm || ''));
 
-export function fsHasPendingJournal() {
+export function fsHasPendingJournal(pid) {
+  if (pid) return (jnlCount.get(pid) || 0) > 0;
   for (const v of jnlCount.values()) if (v > 0) return true;
   return false;
 }

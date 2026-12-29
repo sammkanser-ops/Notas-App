@@ -4,7 +4,7 @@ import { _h6, mkColorPop, pushRec } from '../core/color.js';
 import { curMap, isMacro, isMx } from '../core/model.js';
 import { save } from '../storage/web.js';
 import { imgSheet, pickImg } from '../storage/fs.js';
-import { ensureDrawLoaded } from '../storage/loader.js';
+import { ensureDrawLoaded, evictLruDraws, touchDrawLru } from '../storage/loader.js';
 import { dibujo } from '../canvas/dibujo.js';
 import {
   BF,
@@ -86,6 +86,7 @@ function mkSheet(f) {
         dibujo(f, dz);
       });
     } else {
+      if (S.cur && S.cur._parted) touchDrawLru(S.cur, f);
       dibujo(f, dz);
     }
   }
@@ -364,6 +365,7 @@ export function sheets() {
   if (cm) (cm.folders || []).forEach(f => { if (f.kind !== 'title' && (f.sheet === 'full' || f.sheet === 'small')) want.set(f.id, f); });
   const micF = isMacro() && S.MX.openMicro && S.MX.openMicro.mini && S.MX.openMicro.mini.folder;
   if (micF && micF.sheet === 'full') want.set(micF.id, micF);
+  let closedDraw = false;
   S.shC.forEach((v, id) => {
     const f = want.get(id);
     if (!f || f !== v.f || f.sheet !== v.mode) {
@@ -371,6 +373,7 @@ export function sheets() {
       if (v.el && v.el._cl) v.el._cl();
       v.el.remove();
       S.shC.delete(id);
+      if (!f && v.f && v.f.kind === 'draw') closedDraw = true;
     }
   });
   want.forEach((f, id) => {
@@ -378,6 +381,7 @@ export function sheets() {
     if (!v) { const el = mkSheet(f); S.shC.set(id, { f, mode: f.sheet, el }); SH.append(el); }
     else { const cb = v.el.querySelector('.cb'); if (cb) cb.style.background = f.color; }
   });
+  if (closedDraw && S.cur && S.cur._parted) evictLruDraws(S.cur);
   const mins = cm ? (cm.folders || []).filter(f => f.sheet === 'min') : [];
   if (mins.length) {
     if (isMacro()) { const lb = document.createElement('span'); lb.className = 'tlab'; lb.textContent = 'Cap'; T.append(lb); }
