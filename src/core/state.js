@@ -1,12 +1,9 @@
 export const K = 'notas_v1';
 export const ROOT = 'Notas';
 export const IMG = 'imagenes';
-export const APP_VER = '1.4.0';
+export const APP_VER = '1.4.1';
 export const PATCH = [
-  'Motor de mapa por zonas GPU (hasta 90 FPS) con 3 niveles de nitidez automática según el zoom y pantalla, y fondo que inicia al doble de la pantalla creciendo automáticamente si añades más nodos.',
-  'Lienzo de dibujo por zonas (512×512) con índice espacial: paneo y zoom sin bordes blancos incluso con miles de trazos.',
-  'Matriz y Macroproyecto mucho más fluidos con miniaturas ligeras y transformaciones optimizadas.',
-  'Menú «Apariencia» con selector de color propio y opción de «Arrastre en tiempo real», bloqueo de solapamiento entre carpetas/grupos e indicador de carga flotante al exportar o importar.',
+  'Corregidas las líneas finas de 1 px (costuras) que podían aparecer en el fondo del mapa entre zonas contiguas al hacer zoom o usar escalas de pantalla fraccionarias (125%, 150%).',
 ];
 
 export const KNTS_VER = 2;

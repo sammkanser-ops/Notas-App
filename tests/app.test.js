@@ -11,7 +11,9 @@ import { withBusy } from '../src/storage/busy.js';
 import { aMd, desempacar, empacar, isKntsProj, mkProjPkg } from '../src/knts/codec.js';
 import { srvMinimapSvg } from '../src/matrix/matrix.js';
 import {
+  BLEED,
   MAX_TILES,
+  TS,
   TZS,
   draw,
   fOv,
@@ -39,7 +41,7 @@ function makeCanvasCtx(opts = {}) {
     font: '',
     textAlign: '',
     textBaseline: '',
-    setTransform() {},
+    setTransform(...args) { if (opts.onSetTransform) opts.onSetTransform(args); },
     scale() {},
     save() { stk.push([this.globalCompositeOperation, this.globalAlpha]); },
     restore() { const s = stk.pop(); if (s) { this.globalCompositeOperation = s[0]; this.globalAlpha = s[1]; } },
@@ -278,6 +280,74 @@ describe('map/engine', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+
+  it('eliminates 1px tile seams via world-space BLEED (tz + BLEED CSS size, TS/(tz+BLEED) setTransform, seam dirtying)', () => {
+    vi.useFakeTimers();
+    const transforms = [];
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(tag => {
+      const el = origCreate(tag);
+      if (tag === 'canvas') {
+        el.getContext = () => makeCanvasCtx({
+          onSetTransform: args => transforms.push(args),
+        });
+      }
+      return el;
+    });
+    const rafs = [];
+    vi.stubGlobal('requestAnimationFrame', cb => { rafs.push(cb); return rafs.length; });
+    const flushRaf = () => { let g = 30; while (rafs.length && g-- > 0) rafs.splice(0).forEach(fn => fn()); };
+
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1.25, configurable: true });
+
+    document.body.innerHTML = '<div id="cv"><div id="mapW"></div><canvas id="mapO"></canvas></div>';
+    document.getElementById('cv').getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 748 });
+
+    S.cur = {
+      folders: [{ id: 'f0', kind: 'text', name: 'A', text: '', color: '#ff0000', x: 1000, y: 496, ins: 2, outs: 2 }],
+      links: [],
+      groups: [],
+    };
+    S.z = 1;
+    applyTheme(TH0);
+    getTilesMap().clear();
+    draw();
+    flushRaf();
+
+    expect(BLEED).toBeGreaterThanOrEqual(2);
+    const zooms = [[0, 1.0], [1, 1.7], [2, 2.5]];
+    for (const [lvl, zVal] of zooms) {
+      S.z = zVal;
+      tf(false, true);
+      flushRaf();
+      expect(getLodLvl()).toBe(lvl);
+      const tz = TZS[lvl];
+      const t00 = getTilesMap().get(lvl + ':0,0');
+      const t10 = getTilesMap().get(lvl + ':1,0');
+      expect(t00).toBeDefined();
+      expect(t10).toBeDefined();
+      expect(t00.el.width).toBe(TS);
+      expect(t00.el.height).toBe(TS);
+      expect(t00.el.style.width).toBe(tz + BLEED + 'px');
+      expect(t00.el.style.height).toBe(tz + BLEED + 'px');
+      expect(Number(t10.el.style.zIndex)).toBeGreaterThan(Number(t00.el.style.zIndex));
+
+      const sc = TS / (tz + BLEED);
+      expect(transforms.some(a => Math.abs(a[0] - sc) < 1e-9 && Math.abs(a[3] - sc) < 1e-9 && a[4] === 0 && a[5] === 0)).toBe(true);
+      expect(transforms.some(a => Math.abs(a[0] - sc) < 1e-9 && Math.abs(a[4] - (-tz * sc)) < 1e-6)).toBe(true);
+    }
+
+    // Mutation inside the bleed overlap strip [tz1, tz1 + BLEED] marks both neighbor tiles dirty
+    const tz1 = TZS[1];
+    tileDirtyRect(tz1 + 1, 20, tz1 + 2, 40);
+    expect(getTilesMap().get('1:0,0').dirty).toBe(true);
+    expect(getTilesMap().get('1:1,0').dirty).toBe(true);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('canvas/dibujo', () => {
@@ -360,7 +430,7 @@ describe('built singlefile index.html', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.4\.0'/);
+    expect(built).toMatch(/const APP_VER='1\.4\.1'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV__|\[DEV/);

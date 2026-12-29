@@ -2,13 +2,13 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.4.0`** modular Vite — 28-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.4.1`** modular Vite — 28-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
 - **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd test` (Vitest + jsdom).
-- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `contexto-actual.md`, `historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*` e `Informacion dada por Giselle (Claude)/`.
+- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `Info Kai/contexto-actual.md`, `Info Kai/historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `Informacion dada por Giselle (Claude)/`, `Info Kai/hoja-de-ruta-arquitectura.md` e `Info Kai/idea-mega-proyecto.md`.
 
 ---
 
@@ -103,6 +103,8 @@
   - Separado `index-T.2.html` en `app.html`, `src/styles/app.css` (copia exacta) y 14 módulos ES en `src/` (`core/`, `storage/`, `knts/`, `canvas/`, `map/`, `matrix/`, `ui/`, `main.js`).
   - Configurado `vite.config.js` (`vite-plugin-singlefile`) + `scripts/sync-dist.mjs`, que genera `dist/index.html` e `index.html` raíz (`468 083 B`, `188.29 kB` gzip; antes `499 517 B`) inyectando `<!-- const APP_VER='1.4.0' -->` para compatibilidad con `C:\notas-app-pc\scripts\sync-web.js`.
   - Suite `tests/app.test.js` (Vitest + jsdom): **10/10** pasando (modelo, dom, color, busy, `.knts`, `srvMinimapSvg`, `map/engine` con LOD 3 niveles + auto-crecimiento, `canvas/dibujo` con 10k trazos + commit atómico 4/4, invariantes PROD/CSS — `box-shadow` 8/8 y `mask:` estándar 7/7 — y arranque limpio del `index.html` compilado). `index-T.2.html` permanece intacto como referencia pre-Vite. — Kai
+- **`v1.4.1` (micro-tanda `T.3` — fix de costuras de 1 px entre tiles del mapa y orden de `Info Kai/`):**
+  - Añadido solapamiento fijo en coordenadas de mundo `BLEED = 4` en `src/map/engine.js` (`width/height = tz + BLEED`, `sc = TS / (tz + BLEED)`, rango `[x0, x0 + tz + BLEED]`, apilado determinista derecha/abajo `z-index: (lvl + 1) * 100 + tc + tr` dentro de `#mapW` y `pad = 40 + BLEED` en `tileDirtyRect`), manteniendo buffers fijos `1024×1024` sin redimensionado (`11/11` tests Vitest en verde). Registrado en Git el movimiento de `contexto-actual.md` e `historial-rendimiento.md` a `Info Kai/`. — Kai
 
 ---
 

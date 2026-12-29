@@ -6,6 +6,7 @@ import { save } from '../storage/web.js';
 
 export const TZS = [1008, 504, 240];
 export const TS = 1024;
+export const BLEED = 4;
 export const LOD_MS = 140;
 export const MAX_TILES = 42;
 export const gs = 24;
@@ -123,7 +124,7 @@ export function clearTxtCache(id) {
 
 export function tileDirtyRect(x0, y0, x1, y1) {
   if (!_tiles.size) return;
-  const pad = 40;
+  const pad = 40 + BLEED;
   let hit = false;
   for (let lvl = 0; lvl < 3; lvl++) {
     const tz = TZS[lvl];
@@ -435,8 +436,8 @@ function getOrCreateTile(lvl, tc, tr) {
     if (!ctx) return null;
     if (MW && MW.append) MW.append(el);
   }
-  const tz = TZS[lvl];
-  el.style.cssText = 'position:absolute;left:' + tc * tz + 'px;top:' + tr * tz + 'px;width:' + tz + 'px;height:' + tz + 'px;pointer-events:none;z-index:' + (lvl + 1) + ';display:' + (lvl ? 'none' : 'block');
+  const tz = TZS[lvl], span = tz + BLEED;
+  el.style.cssText = 'position:absolute;left:' + tc * tz + 'px;top:' + tr * tz + 'px;width:' + span + 'px;height:' + span + 'px;pointer-events:none;z-index:' + ((lvl + 1) * 100 + tc + tr) + ';display:' + (lvl ? 'none' : 'block');
   const rec = { k, lvl, c: tc, r: tr, el, ctx, dirty: true, painted: false, vis: true, used: ++_tTick };
   _tiles.set(k, rec);
   return rec;
@@ -445,7 +446,7 @@ function getOrCreateTile(lvl, tc, tr) {
 function renderTile(t) {
   const cm = curMap();
   if (!cm || !t || !t.ctx) return;
-  const c = t.ctx, tz = TZS[t.lvl], sc = TS / tz, x0 = t.c * tz, y0 = t.r * tz, x1 = x0 + tz, y1 = y0 + tz;
+  const c = t.ctx, tz = TZS[t.lvl], span = tz + BLEED, sc = TS / span, x0 = t.c * tz, y0 = t.r * tz, x1 = x0 + span, y1 = y0 + span;
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.fillStyle = S.thC.bg;
   c.fillRect(0, 0, TS, TS);
@@ -469,7 +470,7 @@ function renderTile(t) {
   for (let i = 0; i < gsList.length; i++) {
     const gr = gsList[i];
     if (_dragSkip && _dragSkip.has(gr)) continue;
-    if (gr.x + gr.w < x0 || gr.x > x1 || gr.y + gr.h < y0 || gr.y > y1) continue;
+    if (gr.x + gr.w < x0 - 2 || gr.x > x1 + 2 || gr.y + gr.h < y0 - 2 || gr.y > y1 + 2) continue;
     drawGroup(c, gr, false);
   }
   if (CB.length) {
@@ -561,7 +562,7 @@ export function tileSync(syncAll) {
       for (const t of _tiles.values()) {
         if (t.lvl === 1 && t.painted) {
           const tx0 = t.c * tz1, ty0 = t.r * tz1;
-          if (tx0 + tz1 >= vx0 - pad && tx0 <= vx1 + pad && ty0 + tz1 >= vy0 - pad && ty0 <= vy1 + pad) {
+          if (tx0 + tz1 + BLEED >= vx0 - pad && tx0 <= vx1 + pad && ty0 + tz1 + BLEED >= vy0 - pad && ty0 <= vy1 + pad) {
             t.vis = true;
             t.used = ++_tTick;
             if (t.el.style.display !== 'block') t.el.style.display = 'block';
