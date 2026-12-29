@@ -1,10 +1,10 @@
-import { APP_VER, DEF_TAG, FS, MAX_KNTS_READ, S, TH0 } from '../core/state.js';
+import { APP_VER, DEF_TAG, MAX_KNTS_READ, S, TH0, getFS } from '../core/state.js';
 import { $, ask, aviso, bsheet, esc, hoy, msg, penScroll, tap, uid } from '../core/dom.js';
 import { _h6, getRec, pushRec, showPatch, temaSheet } from '../core/color.js';
 import { isPhone, mkMacro, mkMap, mkMatrix, normMatrix, tag } from '../core/model.js';
 import { withBusy } from '../storage/busy.js';
-import { save, webFlush } from '../storage/web.js';
-import { fsSchedule } from '../storage/fs.js';
+import { markProjectDeleted, save, webFlush, webHasPendingWork } from '../storage/web.js';
+import { fsFlush, fsHasPendingJournal, fsSchedule } from '../storage/fs.js';
 import { aMd, compartirLink, desempacar, exportarProyecto, exportarRespaldo, guardar, importarProyecto, restaurarRespaldo } from '../knts/codec.js';
 import { draw, fitScene, tf } from '../map/engine.js';
 import { copyProjectToMacro, fls, mxDraw, mxReset, mxTabs, syncMacRo, syncTabHeights } from '../matrix/matrix.js';
@@ -118,8 +118,10 @@ export function menu() {
   $('#fabw').classList.remove('o');
   fpClose();
   flushAllTxt();
-  if (S.FSOK && S.wt0) fsSchedule();
-  else if (!FS && S.wbDirty) webFlush(false);
+  const fs = getFS();
+  if (S.FSOK && fsHasPendingJournal()) fsFlush(true);
+  else if (S.FSOK && S.wt0) fsSchedule();
+  else if (!fs && webHasPendingWork()) webFlush(false);
   sheets();
   $('#proj').style.display = 'none';
   $('#menu').style.display = 'flex';
@@ -176,24 +178,27 @@ export function sheet(p, mk) {
         p.name = n;
         p.tagId = tid;
         if (p.type === 'mini' && p.folders[0]) p.folders[0].name = n;
-        save(); menu();
+        S.wbMetaDirty = true;
+        save(p.id); menu();
       } else if (mk === 'macro') {
         const np = Object.assign({ id: uid(), type: 'macro', name: n, tagId: tid, folders: [], links: [], groups: [] }, mkMacro());
-        S.db.projects.push(np); S.fsAll = true; save(); openP(np);
+        S.db.projects.push(np); S.wbMetaDirty = true; save(np.id); openP(np);
       } else if (mk === 'matrix') {
         const np = { id: uid(), type: 'matrix', name: n, tagId: tid, matrix: mkMatrix(), folders: [], links: [], groups: [] };
-        S.db.projects.push(np); S.fsAll = true; save(); openP(np);
+        S.db.projects.push(np); S.wbMetaDirty = true; save(np.id); openP(np);
       } else if (mk) {
         const ac = (S.db.theme && S.db.theme.ac) || TH0.ac;
         const np = { id: uid(), type: 'mini', name: n, tagId: tid, folders: [{ kind: mk, strokes: [], id: uid(), x: 48, y: 48, name: n, color: ac, text: '', ins: 2, outs: 2, sheet: 'full' }], links: [], groups: [] };
-        S.db.projects.push(np); S.fsAll = true; save(); openP(np);
+        S.db.projects.push(np); S.wbMetaDirty = true; save(np.id); openP(np);
       } else {
-        S.db.projects.push({ id: uid(), name: n, tagId: tid, folders: [], links: [] });
-        save(); menu();
+        const np = { id: uid(), name: n, tagId: tid, folders: [], links: [] };
+        S.db.projects.push(np);
+        S.wbMetaDirty = true;
+        save(np.id); menu();
       }
     },
     p ? 'Guardar' : 'Crear',
-    p ? () => ask('¿Eliminar el proyecto "' + p.name + '"?', () => { S.db.projects = S.db.projects.filter(x => x !== p); save(); menu(); }) : null,
+    p ? () => ask('¿Eliminar el proyecto "' + p.name + '"?', () => { markProjectDeleted(p.id); S.db.projects = S.db.projects.filter(x => x !== p); S.wbMetaDirty = true; save(); menu(); }) : null,
     w => {
       const q = s => w.querySelector(s), dl = q('#dl'), cs = q('#cs');
       const lab = () => {

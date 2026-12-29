@@ -211,6 +211,11 @@ export function norm(d) {
   delete d.version;
   delete d.tipo;
   delete d.v;
+  delete d.sha256;
+  delete d.crc32;
+  delete d.hashAlg;
+  delete d.stats;
+  delete d._statsDiff;
   const _th = normTh(d.theme);
   if (_th && Object.keys(TH0).some(k => _th[k] !== TH0[k])) d.theme = _th;
   else delete d.theme;

@@ -1,9 +1,9 @@
-import { FS, IMG, MAX_KNTS_READ, ROOT, S, TH0 } from '../core/state.js';
+import { IMG, MAX_KNTS_READ, ROOT, S, TH0, getFS } from '../core/state.js';
 import { $, ask, aviso, esc, modal, msg, uid } from '../core/dom.js';
 import { _cc, isMacro, isMx, isPhone, mkMap, mxMapById, norm, normFolder, normMapContent, normMatrix } from '../core/model.js';
 import { save } from '../storage/web.js';
 import { withBusy } from '../storage/busy.js';
-import { fsMk } from '../storage/fs.js';
+import { fsMk, fsWriteAtomic } from '../storage/fs.js';
 import { desempacar, isKntsProj } from '../knts/codec.js';
 import { draw, syncMapConn, tf } from '../map/engine.js';
 
@@ -290,23 +290,24 @@ export async function copyProjectToMacro(srcP, macroP, opts) {
       f.id = nid;
       f.sheet = 'closed';
       if (f.kind === 'img' && f.img) {
-        if (FS && S.FSOK) {
+        const fs = getFS();
+        if (fs && S.FSOK) {
           await fsMk(ROOT + '/' + IMG);
           let nn = imgRemap.get(f.img);
           if (!nn) {
             nn = uid() + uid() + '.jpg';
             try {
               if (imIn && typeof imIn[f.img] === 'string' && imIn[f.img].length > 0 && imIn[f.img].length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(imIn[f.img])) {
-                await FS.writeFile({ path: ROOT + '/' + IMG + '/' + nn, data: imIn[f.img], directory: S.DIR });
-              } else if (typeof FS.copy === 'function') {
-                try { await FS.copy({ from: ROOT + '/' + IMG + '/' + f.img, to: ROOT + '/' + IMG + '/' + nn, directory: S.DIR, toDirectory: S.DIR }); }
+                await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, imIn[f.img], S.DIR, '');
+              } else if (typeof fs.copy === 'function') {
+                try { await fs.copy({ from: ROOT + '/' + IMG + '/' + f.img, to: ROOT + '/' + IMG + '/' + nn, directory: S.DIR, toDirectory: S.DIR }); }
                 catch (_) {
-                  const rd = await FS.readFile({ path: ROOT + '/' + IMG + '/' + f.img, directory: S.DIR });
-                  await FS.writeFile({ path: ROOT + '/' + IMG + '/' + nn, data: rd.data, directory: S.DIR });
+                  const rd = await fs.readFile({ path: ROOT + '/' + IMG + '/' + f.img, directory: S.DIR });
+                  await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, rd.data, S.DIR, '');
                 }
               } else {
-                const rd = await FS.readFile({ path: ROOT + '/' + IMG + '/' + f.img, directory: S.DIR });
-                await FS.writeFile({ path: ROOT + '/' + IMG + '/' + nn, data: rd.data, directory: S.DIR });
+                const rd = await fs.readFile({ path: ROOT + '/' + IMG + '/' + f.img, directory: S.DIR });
+                await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, rd.data, S.DIR, '');
               }
               imgRemap.set(f.img, nn);
             } catch (_) { nn = ''; miss++; }
@@ -335,8 +336,7 @@ export async function copyProjectToMacro(srcP, macroP, opts) {
     macroP.matrix.blocks.push(b);
     if (S.cur === macroP) { S.MX.sel = b.id; S.MX.grp.clear(); S.MX.cell = { r: pos.r, c: pos.c, slot }; S.mxFocus = true; }
     S.fsDirty.add(macroP.id);
-    S.fsAll = true;
-    save();
+    save(macroP.id);
     if (S.cur === macroP) { mxDraw(); mxTabs(); }
     return { block: b, map: null, miss };
   }
@@ -348,8 +348,7 @@ export async function copyProjectToMacro(srcP, macroP, opts) {
   macroP.matrix.blocks.push(b);
   if (S.cur === macroP) { S.MX.sel = b.id; S.MX.grp.clear(); S.MX.cell = { r: pos.r, c: pos.c }; S.mxFocus = true; }
   S.fsDirty.add(macroP.id);
-  S.fsAll = true;
-  save();
+  save(macroP.id);
   if (S.cur === macroP) { mxDraw(); mxTabs(); }
   if (miss) aviso('Copiado; faltaron ' + miss + ' imagen(es)');
   return { block: b, map: mp, miss };

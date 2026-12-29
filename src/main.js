@@ -1,19 +1,20 @@
 import './styles/app.css';
-import { FS, K, NAT, S, getCap } from './core/state.js';
+import { K, S, getCap, getFS, isNat } from './core/state.js';
 import { aviso, msg } from './core/dom.js';
 import { applyTheme, checkPatch } from './core/color.js';
 import { load, save, webFlush, webLoad } from './storage/web.js';
-import { fsFlush, fsLoad, fsSchedule, setupAndroidListeners } from './storage/fs.js';
-import { abrirArchivoUri, abrirLink, hasPendingLink } from './knts/codec.js';
+import { fsAppendJournal, fsFlush, fsLoad, fsSchedule, setupAndroidListeners } from './storage/fs.js';
+import { abrirArchivoUri, abrirLink, exportarRespaldo, hasPendingLink } from './knts/codec.js';
 import { drawG, initMapEvents, ovSched, selPos, syncSel, tileDirtyAll } from './map/engine.js';
 import { fls, initMatrixEvents, mxRefreshActiveSrv, mxSyncSel } from './matrix/matrix.js';
 import { flo, flushAllTxt, fpClose, initSheetsAndToolbar, isTxt, openFull, sheets } from './ui/sheets.js';
-import { initMenuEvents, menu } from './ui/menu.js';
+import { initMenuEvents, menu, openP } from './ui/menu.js';
 
 // Register cross-module hooks on S.fn to avoid circular call dependencies
 Object.assign(S.fn, {
   save,
   menu,
+  openP,
   sheets,
   flushAllTxt,
   openFull,
@@ -22,6 +23,9 @@ Object.assign(S.fn, {
   fls,
   fpClose,
   fsSchedule,
+  fsFlush,
+  fsAppendJournal,
+  exportarRespaldo,
   abrirArchivoUri,
   tileDirtyAll,
   ovSched,
@@ -49,20 +53,22 @@ window.addEventListener('unhandledrejection', e => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     flushAllTxt();
-    if (FS && S.FSOK) { S.fsAll = true; fsFlush(); }
-    else if (!FS) webFlush(true);
+    const fs = getFS();
+    if (fs && S.FSOK) fsFlush(true);
+    else if (!fs) webFlush(true);
   }
 });
 window.addEventListener('pagehide', () => {
   flushAllTxt();
-  if (FS && S.FSOK) { S.fsAll = true; fsFlush(); }
-  else if (!FS) webFlush(true);
+  const fs = getFS();
+  if (fs && S.FSOK) fsFlush(true);
+  else if (!fs) webFlush(true);
 });
 window.addEventListener('hashchange', () => {
-  if ((FS && S.FSOK) || S.webReady) abrirLink();
+  if ((getFS() && S.FSOK) || S.webReady) abrirLink();
 });
 
-if (FS) {
+if (getFS()) {
   S.db = { tags: [], projects: [] };
   fsLoad().then(async d => {
     S.db = d;
@@ -75,6 +81,7 @@ if (FS) {
           if (o.projects.length) {
             S.db = o;
             aviso('Se importaron ' + o.projects.length + ' proyecto(s) del almacenamiento anterior');
+            S.fsAll = true;
             fsSchedule();
           }
         }
@@ -86,7 +93,7 @@ if (FS) {
     let lu = S.pendUri;
     S.pendUri = '';
     const cap = getCap();
-    if (!lu && NAT && cap && cap.Plugins && cap.Plugins.App && typeof cap.Plugins.App.getLaunchUrl === 'function') {
+    if (!lu && isNat() && cap && cap.Plugins && cap.Plugins.App && typeof cap.Plugins.App.getLaunchUrl === 'function') {
       try { const r = await cap.Plugins.App.getLaunchUrl(); if (r && r.url) lu = r.url; } catch (_) {}
     }
     const hl = !!lu || hasPendingLink();

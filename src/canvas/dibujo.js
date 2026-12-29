@@ -1,6 +1,6 @@
 import { DEF_PEN, S } from '../core/state.js';
 import { _h6, getRec, mkColorPop, pushRec } from '../core/color.js';
-import { save } from '../storage/web.js';
+import { save, saveStrokeOp } from '../storage/web.js';
 
 export function trazo(c, s) {
   const p = s.p, n = p.length;
@@ -70,7 +70,7 @@ export function dibujo(f, dz) {
   const dTiles = new Map(), sGrid = new Map(), sOrd = new Map();
   let dtTick = 0, ordSeq = 0;
   const undo = S.undoC.get(f.id) || (S.undoC.set(f.id, []), S.undoC.get(f.id));
-  let tp = null, tool = 'pen', open = null, ln = null, sm = null, er = null, ep = null, le = null;
+  let tp = null, tool = 'pen', open = null, ln = null, sm = null, er = null, er0 = null, ep = null, le = null;
   let ptrs = new Map(), pz = false, pin = null, panRo = null, raf = 0, vh = 300, vw = 400, zm = 0.4, wt = 0;
   let sel = null, lz = null, mv = null, sb = null, selL = null, dzR = null;
 
@@ -470,8 +470,20 @@ export function dibujo(f, dz) {
   function undoOne() {
     const u = undo.pop();
     if (!u) return;
-    if (u.t === 'a') { f.strokes = f.strokes.filter(s => s !== u.s); invStroke(u.s); gridDel(u.s); sOrd.delete(u.s); }
-    else if (u.t === 'm') {
+    if (u.t === 'a') {
+      const idx = f.strokes.lastIndexOf(u.s);
+      f.strokes = f.strokes.filter(s => s !== u.s);
+      invStroke(u.s);
+      gridDel(u.s);
+      sOrd.delete(u.s);
+      sel = null;
+      sb = null;
+      if (idx >= 0) saveStrokeOp(f, { op: 'stroke_del', idxs: [idx] });
+      else saveStrokeOp(f, { op: 'strokes_set', strokes: f.strokes });
+      sched();
+      return;
+    }
+    if (u.t === 'm') {
       const set = new Set(u.b);
       set.forEach(s => { invStroke(s); gridDel(s); });
       shiftS(set, -u.dx, -u.dy);
@@ -479,7 +491,7 @@ export function dibujo(f, dz) {
     } else restore(u.b);
     sel = null;
     sb = null;
-    save();
+    saveStrokeOp(f, { op: 'strokes_set', strokes: f.strokes });
     sched();
   }
 
@@ -596,7 +608,7 @@ export function dibujo(f, dz) {
         pushU({ t: 'm', b: [...sel], dx, dy });
         while (sb[3] + dy > f.ph - 100 / V.z) f.ph += vh / V.z;
         selBox();
-        save();
+        saveStrokeOp(f, { op: 'strokes_set', strokes: f.strokes });
       } else sel.forEach(s => invStroke(s));
       sched();
     }
@@ -700,7 +712,7 @@ export function dibujo(f, dz) {
       panRo = null;
       if (er && er.length) restore(er);
       tp = ptrs.size === 2 ? { t: Date.now(), m: false, p: [...ptrs.values()].map(q => ({ x: q.x, y: q.y })) } : null;
-      er = null; ep = null; le = null; ln = null; sm = null; lz = null;
+      er = null; er0 = null; ep = null; le = null; ln = null; sm = null; lz = null;
       if (mv) { mv = null; if (sel) sel.forEach(s => invStroke(s)); }
       pz = true;
       const [a, b] = [...ptrs.values()];
@@ -711,7 +723,7 @@ export function dibujo(f, dz) {
     if (pz) return;
     if (S.macRo) { panRo = { x: e.clientX, y: e.clientY, vx: V.x, vy: V.y }; return; }
     if (tool === 'sel') { selDown(e); return; }
-    if (tool === 'er') { er = []; le = null; ep = [e.clientX - r.left, e.clientY - r.top]; eraseTo(...W(e)); sched(); }
+    if (tool === 'er') { er = []; er0 = f.strokes.slice(); le = null; ep = [e.clientX - r.left, e.clientY - r.top]; eraseTo(...W(e)); sched(); }
     else {
       const q = W(e);
       sm = [q[0], q[1]];
@@ -772,27 +784,44 @@ export function dibujo(f, dz) {
       if (ok) undoOne();
     }
     if (ln) {
-      const l = ln.p[ln.p.length - 1], [x, y] = W(e);
-      if (e.type === 'pointerup' && (x - l[0]) ** 2 + (y - l[1]) ** 2 > 1e-4) ln.p.push([x, y]);
-      const p = simp(ln.p, 0.15 / V.z);
+      const doneStroke = ln;
+      const l = doneStroke.p[doneStroke.p.length - 1], [x, y] = W(e);
+      if (e.type === 'pointerup' && (x - l[0]) ** 2 + (y - l[1]) ** 2 > 1e-4) doneStroke.p.push([x, y]);
+      const p = simp(doneStroke.p, 0.15 / V.z);
       p.forEach(q => { q[0] = Math.round(q[0] * 10) / 10; q[1] = Math.round(q[1] * 10) / 10; });
-      ln.p = p;
-      f.strokes.push(ln);
-      gridAdd(ln, ++ordSeq);
-      pushU({ t: 'a', s: ln });
-      addToTiles(ln);
-      if (!ln.e && _h6(ln.c) !== getRec('penC', DEF_PEN)[0]) pushRec('penC', DEF_PEN, ln.c);
+      doneStroke.p = p;
+      f.strokes.push(doneStroke);
+      gridAdd(doneStroke, ++ordSeq);
+      pushU({ t: 'a', s: doneStroke });
+      addToTiles(doneStroke);
+      if (!doneStroke.e && _h6(doneStroke.c) !== getRec('penC', DEF_PEN)[0]) {
+        pushRec('penC', DEF_PEN, doneStroke.c);
+        S.wbMetaDirty = true;
+      }
       ln = null;
       sm = null;
-      save();
+      saveStrokeOp(f, { op: 'stroke_add', stroke: doneStroke });
       sched();
     }
     if (er) {
-      if (er.length) { pushU({ t: 'd', b: er }); save(); }
-      er = null; ep = null; le = null;
+      if (er.length) {
+        pushU({ t: 'd', b: er });
+        const rem = new Set(f.strokes);
+        const idxs = [];
+        if (er0) er0.forEach((s, idx) => { if (!rem.has(s)) idxs.push(idx); });
+        if (idxs.length) saveStrokeOp(f, { op: 'stroke_del', idxs });
+        else saveStrokeOp(f, { op: 'strokes_set', strokes: f.strokes });
+      }
+      er = null; er0 = null; ep = null; le = null;
       sched();
     }
-    if (ptrs.size === 0) { pz = false; pin = null; save(); sched(); }
+    if (ptrs.size === 0) {
+      const hadPz = pz;
+      pz = false;
+      pin = null;
+      if (hadPz) save();
+      sched();
+    }
   };
   dz.onpointerup = fin;
   dz.onpointercancel = fin;

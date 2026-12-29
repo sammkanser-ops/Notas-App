@@ -1,14 +1,43 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 
-import { S, TH0, DEF_FOL, KNTS_VER } from '../src/core/state.js';
+import { S, TH0, DEF_FOL, KNTS_VER, MAX_PROJ_IMG } from '../src/core/state.js';
 import { cleanHtml } from '../src/core/dom.js';
 import { h2v, v2h, normTh, mkColorPop, applyTheme } from '../src/core/color.js';
 import { mkMacro, norm, normFolder, normMatrix } from '../src/core/model.js';
 import { withBusy } from '../src/storage/busy.js';
-import { aMd, desempacar, empacar, isKntsProj, mkProjPkg } from '../src/knts/codec.js';
+import {
+  aMd,
+  b64ToU8,
+  desempacar,
+  empacar,
+  exportarProyecto,
+  guardar,
+  isKntsProj,
+  mkProjPkg,
+  u8ToB64,
+} from '../src/knts/codec.js';
+import {
+  fname,
+  fsAbruptStopForTest,
+  fsAppendJournal,
+  fsFlush,
+  fsLoad,
+  fsWriteAtomic,
+} from '../src/storage/fs.js';
+import {
+  getWebProjRev,
+  save,
+  saveStrokeOp,
+  webAbruptStopForTest,
+  webFlush,
+  webLoad,
+} from '../src/storage/web.js';
+import { buildJournalEntry } from '../src/storage/journal.js';
 import { srvMinimapSvg } from '../src/matrix/matrix.js';
 import {
   BLEED,
@@ -67,6 +96,11 @@ function makeCanvasCtx(opts = {}) {
 
 beforeEach(() => {
   document.body.innerHTML = '';
+  delete window.Capacitor;
+  delete globalThis.indexedDB;
+  localStorage.clear();
+  fsAbruptStopForTest();
+  webAbruptStopForTest();
   S.db = { tags: [], projects: [] };
   S.cur = null;
   S.sel = null;
@@ -79,6 +113,11 @@ beforeEach(() => {
   S.z = 1;
   S.SCW = 2568;
   S.SCH = 1512;
+  S.FSOK = false;
+  S.fsErr = false;
+  S.fsAll = true;
+  S.fsImgGcBlocked = false;
+  S.webReady = false;
   S.bkBusy = false;
   S.macRo = false;
   S.fn = {};
@@ -425,12 +464,764 @@ describe('canvas/dibujo', () => {
   });
 });
 
+describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, and hardened .knts', () => {
+  function createMockFS() {
+    const files = new Map();
+    const deleted = [];
+    const renamed = [];
+    let failPredicate = null;
+    const key = (dir, p) => (dir || 'DOCUMENTS') + ':' + String(p || '').replace(/^[/\\]+/, '');
+    const checkFail = (op, dir, p) => {
+      if (failPredicate && failPredicate(op, String(p || ''), dir || 'DOCUMENTS')) {
+        const err = new Error('Simulated FS failure on ' + op + ' ' + p);
+        err.code = 'EIO';
+        throw err;
+      }
+    };
+    const api = {
+      files,
+      deleted,
+      renamed,
+      setFail(fn) { failPredicate = fn; },
+      putRaw(p, data, mtime = Date.now(), dir = 'DOCUMENTS') {
+        files.set(key(dir, p), { data: String(data), mtime });
+      },
+      getRaw(p, dir = 'DOCUMENTS') {
+        const r = files.get(key(dir, p));
+        return r ? r.data : undefined;
+      },
+      has(p, dir = 'DOCUMENTS') {
+        return files.has(key(dir, p));
+      },
+      listDirNames(p, dir = 'DOCUMENTS') {
+        const prefix = (dir || 'DOCUMENTS') + ':' + String(p || '').replace(/^[/\\]+|[/\\]+$/g, '') + '/';
+        const out = [];
+        for (const [k, v] of files) {
+          if (!k.startsWith(prefix)) continue;
+          const rest = k.slice(prefix.length);
+          if (rest && !rest.includes('/')) out.push({ name: rest, mtime: v.mtime, size: v.data.length });
+        }
+        return out;
+      },
+      async checkPermissions() { return { publicStorage: 'granted' }; },
+      async requestPermissions() { return { publicStorage: 'granted' }; },
+      async mkdir() { return {}; },
+      async writeFile({ path: p, data, directory = 'DOCUMENTS' }) {
+        checkFail('writeFile', directory, p);
+        files.set(key(directory, p), { data: String(data == null ? '' : data), mtime: Date.now() });
+        return { uri: 'file:///' + p };
+      },
+      async appendFile({ path: p, data, directory = 'DOCUMENTS' }) {
+        checkFail('appendFile', directory, p);
+        const k = key(directory, p);
+        const cur = files.get(k);
+        files.set(k, { data: (cur ? cur.data : '') + String(data == null ? '' : data), mtime: Date.now() });
+      },
+      async readFile({ path: p, directory = 'DOCUMENTS' }) {
+        checkFail('readFile', directory, p);
+        const r = files.get(key(directory, p));
+        if (!r) throw new Error('File does not exist: ' + p);
+        return { data: r.data };
+      },
+      async deleteFile({ path: p, directory = 'DOCUMENTS' }) {
+        checkFail('deleteFile', directory, p);
+        const k = key(directory, p);
+        if (!files.has(k)) throw new Error('File does not exist: ' + p);
+        files.delete(k);
+        deleted.push(p);
+      },
+      async readdir({ path: p, directory = 'DOCUMENTS' }) {
+        checkFail('readdir', directory, p);
+        return { files: api.listDirNames(p, directory) };
+      },
+      async stat({ path: p, directory = 'DOCUMENTS' }) {
+        checkFail('stat', directory, p);
+        const r = files.get(key(directory, p));
+        if (!r) throw new Error('File does not exist: ' + p);
+        return { size: r.data.length, mtime: r.mtime, type: 'file', uri: 'file:///' + p };
+      },
+      async rename({ from, to, directory = 'DOCUMENTS', toDirectory }) {
+        const dstDir = toDirectory || directory;
+        checkFail('rename', dstDir, to);
+        const sk = key(directory, from);
+        const r = files.get(sk);
+        if (!r) throw new Error('File does not exist: ' + from);
+        files.set(key(dstDir, to), { data: r.data, mtime: r.mtime });
+        files.delete(sk);
+        renamed.push([from, to]);
+      },
+      async copy({ from, to, directory = 'DOCUMENTS', toDirectory }) {
+        const dstDir = toDirectory || directory;
+        checkFail('copy', dstDir, to);
+        const r = files.get(key(directory, from));
+        if (!r) throw new Error('File does not exist: ' + from);
+        files.set(key(dstDir, to), { data: r.data, mtime: Date.now() });
+        return { uri: 'file:///' + to };
+      },
+      async getUri({ path: p }) { return { uri: 'file:///' + p }; },
+    };
+    return api;
+  }
+
+  function createFakeIndexedDB() {
+    const dbs = new Map();
+    let quotaFailuresLeft = 0;
+    let alwaysQuotaFail = false;
+    const cloneV = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+    function makeStoreApi(tx, st) {
+      const enqueue = fn => {
+        const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+        tx._pending++;
+        queueMicrotask(() => {
+          if (!tx._aborted) {
+            try {
+              req.result = fn();
+              if (req.onsuccess) req.onsuccess({ target: req });
+            } catch (err) {
+              req.error = err;
+              tx.error = err;
+              tx._aborted = true;
+              if (req.onerror) req.onerror({ target: req });
+            }
+          }
+          tx._pending--;
+          tx._check();
+        });
+        return req;
+      };
+      const checkQuota = () => {
+        if (alwaysQuotaFail || quotaFailuresLeft > 0) {
+          if (quotaFailuresLeft > 0) quotaFailuresLeft--;
+          const err = new Error('The quota has been exceeded.');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+      };
+      return {
+        createIndex(name, keyPath) { st.indexes.set(name, keyPath); },
+        get: k => enqueue(() => cloneV(st.data.get(k))),
+        getAll: () => enqueue(() => [...st.data.values()].map(cloneV)),
+        put: (v, k) => enqueue(() => {
+          checkQuota();
+          const val = cloneV(v);
+          let keyVal = st.keyPath ? val[st.keyPath] : k;
+          if (keyVal === undefined && st.autoIncrement) {
+            keyVal = ++st.seq;
+            if (st.keyPath) val[st.keyPath] = keyVal;
+          }
+          st.data.set(keyVal, val);
+          return keyVal;
+        }),
+        add: (v, k) => enqueue(() => {
+          checkQuota();
+          const val = cloneV(v);
+          let keyVal = st.keyPath ? val[st.keyPath] : k;
+          if (keyVal === undefined && st.autoIncrement) {
+            keyVal = ++st.seq;
+            if (st.keyPath) val[st.keyPath] = keyVal;
+          }
+          st.data.set(keyVal, val);
+          return keyVal;
+        }),
+        delete: k => enqueue(() => { st.data.delete(k); }),
+        clear: () => enqueue(() => { st.data.clear(); }),
+        index: name => {
+          const kp = st.indexes.get(name);
+          return {
+            getAll: q => enqueue(() => [...st.data.values()].filter(v => v && v[kp] === q).map(cloneV)),
+            getAllKeys: q => enqueue(() => {
+              const keys = [];
+              for (const [pk, v] of st.data.entries()) if (v && v[kp] === q) keys.push(pk);
+              return keys;
+            }),
+            openCursor: q => {
+              const req = { result: null, error: null, onsuccess: null, onerror: null };
+              let matches = null;
+              let idx = 0;
+              const step = () => {
+                tx._pending++;
+                queueMicrotask(() => {
+                  if (!tx._aborted) {
+                    if (!matches) {
+                      matches = [];
+                      for (const [pk, v] of st.data.entries()) {
+                        if (q === undefined || (v && v[kp] === q)) matches.push([pk, cloneV(v)]);
+                      }
+                    }
+                    if (idx < matches.length) {
+                      const [pk, val] = matches[idx];
+                      req.result = {
+                        key: q,
+                        primaryKey: pk,
+                        value: val,
+                        delete: () => enqueue(() => { st.data.delete(pk); }),
+                        continue: () => { idx++; step(); },
+                      };
+                    } else {
+                      req.result = null;
+                    }
+                    if (req.onsuccess) req.onsuccess({ target: req });
+                  }
+                  tx._pending--;
+                  tx._check();
+                });
+              };
+              step();
+              return req;
+            },
+          };
+        },
+      };
+    }
+
+    return {
+      dbs,
+      setQuotaFailures(n, permanent = false) { quotaFailuresLeft = n; alwaysQuotaFail = permanent; },
+      peekStore(dbName, storeName) {
+        const d = dbs.get(dbName);
+        return d && d.stores.get(storeName) ? d.stores.get(storeName).data : null;
+      },
+      open(name, version = 1) {
+        const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => {
+          let rec = dbs.get(name);
+          const oldVersion = rec ? rec.version : 0;
+          if (!rec) {
+            rec = { name, version, stores: new Map() };
+            dbs.set(name, rec);
+          }
+          const dbApi = {
+            get version() { return rec.version; },
+            objectStoreNames: { contains: s => rec.stores.has(s) },
+            createObjectStore(sName, opts = {}) {
+              const st = { keyPath: opts.keyPath || null, autoIncrement: !!opts.autoIncrement, seq: 0, data: new Map(), indexes: new Map() };
+              rec.stores.set(sName, st);
+              return { createIndex(iName, kp) { st.indexes.set(iName, kp); } };
+            },
+            transaction(names, mode = 'readonly') {
+              const list = Array.isArray(names) ? names : [names];
+              const snapshots = mode === 'readwrite'
+                ? new Map(list.map(n => [n, new Map(rec.stores.get(n).data)]))
+                : null;
+              const tx = {
+                mode,
+                error: null,
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                _pending: 1,
+                _aborted: false,
+                _done: false,
+                abort() { tx._aborted = true; },
+                objectStore(sName) { return makeStoreApi(tx, rec.stores.get(sName)); },
+                _check() {
+                  if (tx._done || tx._pending > 0) return;
+                  tx._done = true;
+                  if (tx._aborted) {
+                    if (snapshots) {
+                      for (const [n, snap] of snapshots) {
+                        const dst = rec.stores.get(n).data;
+                        dst.clear();
+                        snap.forEach((v, k) => dst.set(k, v));
+                      }
+                    }
+                    if (tx.error && tx.onerror) tx.onerror({ target: tx });
+                    else if (tx.onabort) tx.onabort({ target: tx });
+                  } else if (tx.oncomplete) {
+                    tx.oncomplete({ target: tx });
+                  }
+                },
+              };
+              queueMicrotask(() => { tx._pending--; tx._check(); });
+              return tx;
+            },
+            close() {},
+          };
+          req.result = dbApi;
+          if (version > oldVersion) {
+            rec.version = version;
+            if (req.onupgradeneeded) req.onupgradeneeded({ oldVersion, newVersion: version, target: req });
+          }
+          if (req.onsuccess) req.onsuccess({ target: req });
+        });
+        return req;
+      },
+    };
+  }
+
+  it('guarantees atomic FS writes on simulated mid-write failure, cleans .tmp, and safely renames projects', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    const p1 = { id: 'p1', name: 'Original', tagId: '', folders: [{ id: 'f1', kind: 'text', name: 'Nota 1', text: 'Sano', color: '#3ddc97', x: 48, y: 48, ins: 2, outs: 2, sheet: 'closed' }], links: [], groups: [] };
+    mfs.putRaw('Notas/proyectos/' + fname(p1), JSON.stringify(p1));
+    mfs.putRaw('Notas/proyectos/' + fname(p1) + '.bak', JSON.stringify(p1));
+    mfs.putRaw('Notas/proyectos/huérfano.json.tmp', 'basura');
+
+    S.db = await fsLoad();
+    S.FSOK = true;
+    expect(mfs.has('Notas/proyectos/huérfano.json.tmp')).toBe(false);
+
+    // 1. Simulated failure mid-write (on rename of .tmp) -> destination and .bak remain intact, 0 .tmp left
+    S.db.projects[0].folders[0].text = 'Cambio fallido';
+    S.fsDirty.add('p1');
+    mfs.setFail((op, p) => op === 'rename' && /Original__p1\.json$/.test(p));
+    await fsFlush();
+
+    expect(JSON.parse(mfs.getRaw('Notas/proyectos/Original__p1.json')).folders[0].text).toBe('Sano');
+    expect(JSON.parse(mfs.getRaw('Notas/proyectos/Original__p1.json.bak')).folders[0].text).toBe('Sano');
+    expect(mfs.listDirNames('Notas/proyectos').some(x => /\.tmp/i.test(x.name))).toBe(false);
+    expect(S.fsDirty.has('p1')).toBe(true); // preserved for next retry
+
+    // 2. Project rename failure -> old file MUST NOT be deleted
+    S.db.projects[0].name = 'Renombrado';
+    mfs.setFail((op, p) => op === 'writeFile' && /Renombrado__p1\.json\.tmp$/.test(p));
+    await fsFlush();
+    expect(mfs.has('Notas/proyectos/Original__p1.json')).toBe(true);
+    expect(mfs.has('Notas/proyectos/Renombrado__p1.json')).toBe(false);
+
+    // 3. Project rename succeeds -> new file + .bak written atomically, only then old file removed
+    mfs.setFail(null);
+    await fsFlush();
+    expect(mfs.has('Notas/proyectos/Renombrado__p1.json')).toBe(true);
+    expect(mfs.has('Notas/proyectos/Renombrado__p1.json.bak')).toBe(true);
+    expect(mfs.has('Notas/proyectos/Original__p1.json')).toBe(false);
+    expect(JSON.parse(mfs.getRaw('Notas/proyectos/Renombrado__p1.json')).folders[0].text).toBe('Cambio fallido');
+  });
+
+  it('quarantines OneDrive duplicate p.id conflicts to Notas/conflictos/ (0 deleteFile) and blocks Image GC on corrupt files', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    const older = { id: 'p1', name: 'Mapa', tagId: '', folders: [{ id: 'f1', kind: 'img', img: 'fotoA.jpg', th: '', x: 0, y: 0, ins: 2, outs: 2 }], links: [], groups: [] };
+    const newer = { id: 'p1', name: 'Mapa', tagId: '', folders: [{ id: 'f1', kind: 'img', img: 'fotoA.jpg', th: '', x: 48, y: 48, ins: 2, outs: 2 }], links: [], groups: [] };
+
+    mfs.putRaw('Notas/proyectos/Mapa__p1-PC.json', JSON.stringify(older), 1000);
+    mfs.putRaw('Notas/proyectos/Mapa__p1.json', JSON.stringify(newer), 5000);
+    // Corrupt project with broken .json and broken .bak referencing fotoHuérfana.jpg
+    mfs.putRaw('Notas/proyectos/Roto__p2.json', '{corrupto...', 2000);
+    mfs.putRaw('Notas/proyectos/Roto__p2.json.bak', '{tambien_roto...', 1900);
+    mfs.putRaw('Notas/imagenes/fotoA.jpg', 'AAA');
+    mfs.putRaw('Notas/imagenes/fotoDeProyectoRoto.jpg', 'BBB');
+
+    mfs.deleted.length = 0;
+    S.db = await fsLoad();
+    S.FSOK = true;
+    S.lastImgs.add('fotoDeProyectoRoto.jpg');
+
+    // Duplicate was moved to Notas/conflictos/, NOT deleted, and not duplicated in S.db.projects
+    expect(S.db.projects.length).toBe(1);
+    expect(S.db.projects[0].folders[0].x).toBe(48);
+    expect(mfs.deleted.some(p => /Mapa__p1/i.test(p))).toBe(false);
+    const conflictFiles = mfs.listDirNames('Notas/conflictos');
+    expect(conflictFiles.length).toBe(1);
+    expect(conflictFiles[0].name).toMatch(/^Mapa__p1-PC__\d+(-\d+)?\.json$/);
+
+    // Corrupt project blocked Image GC -> fotoDeProyectoRoto.jpg is NOT deleted on fsFlush()
+    expect(S.fsImgGcBlocked).toBe(true);
+    S.fsAll = true;
+    await fsFlush();
+    expect(mfs.has('Notas/imagenes/fotoDeProyectoRoto.jpg')).toBe(true);
+    expect(mfs.has('Notas/imagenes/fotoA.jpg')).toBe(true);
+  });
+
+  it('recovers 10/10 strokes from FS .journal.ndjson after abrupt crash (tolerating truncated tail line) and compacts', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    const drawF = { id: 'd1', kind: 'draw', name: 'Lienzo', color: '#3ddc97', text: '', strokes: [], pw: 1200, ph: 1600, pv: 2, x: 0, y: 0, ins: 2, outs: 2, sheet: 'full' };
+    const p1 = { id: 'pj1', name: 'Dibujo', tagId: '', folders: [drawF], links: [], groups: [] };
+    mfs.putRaw('Notas/proyectos/' + fname(p1), JSON.stringify(p1));
+
+    S.db = await fsLoad();
+    S.FSOK = true;
+    S.cur = S.db.projects[0];
+    const liveF = S.cur.folders[0];
+
+    for (let i = 0; i < 10; i++) {
+      const st = { c: '#000000', w: 2, p: [[i * 10, i * 5], [i * 10 + 8, i * 5 + 4]] };
+      liveF.strokes.push(st);
+      await fsAppendJournal(S.cur.id, buildJournalEntry(S.cur.id, liveF, null, { op: 'stroke_add', stroke: st }));
+    }
+
+    // Main JSON still has 0 strokes prior to compaction; append a simulated crash-truncated 11th line
+    expect(JSON.parse(mfs.getRaw('Notas/proyectos/' + fname(p1))).folders[0].strokes.length).toBe(0);
+    await mfs.appendFile({ path: 'Notas/proyectos/pj1.journal.ndjson', data: '{"op":"stroke_add","fid":"d1","stroke":{"d":[1,2', directory: 'DOCUMENTS' });
+
+    // Simulate abrupt OS kill without compacting, then cold fsLoad()
+    fsAbruptStopForTest();
+    const recoveredDb = await fsLoad();
+    expect(recoveredDb.projects[0].folders[0].strokes.length).toBe(10);
+    expect(recoveredDb.projects[0].folders[0].strokes[9].p).toEqual([[90, 45], [98, 49]]);
+    // Compacted into readable .json and .journal.ndjson cleaned up
+    expect(JSON.parse(mfs.getRaw('Notas/proyectos/' + fname(p1))).folders[0].strokes.length).toBe(10);
+    expect(mfs.has('Notas/proyectos/pj1.journal.ndjson')).toBe(false);
+  });
+
+  it('migrates Web IDB v1 -> v2 with 0 loss, recovers 10/10 Web journal strokes, prevents multi-tab overwrites, and handles QuotaExceededError', async () => {
+    const fidb = createFakeIndexedDB();
+    globalThis.indexedDB = fidb;
+
+    // Seed legacy v1 database (only 'kv' store with 'main' & 'ts')
+    await new Promise((res, rej) => {
+      const r = fidb.open('notas_db_v1', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => {
+        const db = r.result;
+        const legacy = {
+          tags: [{ id: 't1', name: 'Arte', color: '#ff009e' }],
+          theme: { pn: '#161e29', bd: '#2f3e52', ac: '#3ddc97', tx: '#e6ebf2', fd: '#1e2836', mn: '#1b2533' },
+          projects: [
+            {
+              id: 'wp1',
+              name: 'WebUno',
+              tagId: 't1',
+              folders: [
+                { id: 'wf1', kind: 'text', name: 'N1', text: 'Contenido v1', color: '#3ddc97', x: 48, y: 48, ins: 2, outs: 2 },
+                { id: 'wd1', kind: 'draw', name: 'D1', text: '', color: '#3ddc97', strokes: [{ c: '#000000', w: 3, p: [[1, 2], [3, 4]] }], pw: 1000, ph: 1200, pv: 2, x: 312, y: 48, ins: 2, outs: 2 },
+              ],
+              links: [{ from: 'wf1', fo: 0, to: 'wd1', ti: 0 }],
+              groups: [],
+            },
+            { id: 'wp2', name: 'WebDos', tagId: '', folders: [], links: [], groups: [] },
+          ],
+        };
+        const tx = db.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put(JSON.stringify(legacy), 'main');
+        tx.objectStore('kv').put(1700000000000, 'ts');
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+      };
+    });
+
+    // 1. Automatic v1 -> v2 migration
+    S.db = await webLoad();
+    S.webReady = true;
+    expect(S.db.tags.length).toBe(1);
+    expect(S.db.theme.pn).toBe('#161e29');
+    expect(S.db.projects.length).toBe(2);
+    expect(S.db.projects[0].links.length).toBe(1);
+    expect(S.db.projects[0].folders[1].strokes.length).toBe(1);
+    expect(fidb.peekStore('notas_db_v1', 'kv').get('migrated_v2')).toBe(true);
+    expect(fidb.peekStore('notas_db_v1', 'projects').size).toBe(2);
+
+    // 2. Web incremental journal: append 10 strokes -> abrupt crash -> webLoad() recovers 1 + 10 = 11 strokes & compacts
+    S.cur = S.db.projects[0];
+    const wfDraw = S.cur.folders[1];
+    for (let i = 0; i < 10; i++) {
+      const st = { c: '#252886', w: 2, p: [[10 + i, 20 + i], [30 + i, 40 + i]] };
+      wfDraw.strokes.push(st);
+      await saveStrokeOp(wfDraw, { op: 'stroke_add', stroke: st });
+    }
+    expect(fidb.peekStore('notas_db_v1', 'journal').size).toBe(10);
+    expect(fidb.peekStore('notas_db_v1', 'projects').get('wp1').data.folders[1].strokes.length).toBe(1);
+
+    webAbruptStopForTest();
+    S.db = await webLoad();
+    S.webReady = true;
+    expect(S.db.projects[0].folders[1].strokes.length).toBe(11);
+    expect(fidb.peekStore('notas_db_v1', 'journal').size).toBe(0);
+
+    // 3. Inactive tab hiding (visibilitychange -> webFlush(true)) writes 0 records when nothing is dirty
+    const revBeforeHide = getWebProjRev('wp1');
+    await webFlush(true);
+    expect(getWebProjRev('wp1')).toBe(revBeforeHide);
+
+    // 4. Multi-tab conflict: simulate external tab saving rev + 1 in IDB -> stale tab aborts overwrite & shows conflict dialog
+    const pStore = fidb.peekStore('notas_db_v1', 'projects');
+    const remoteRec = JSON.parse(JSON.stringify(pStore.get('wp1')));
+    remoteRec.rev += 1;
+    remoteRec.data.name = 'EditadoEnOtraPestaña';
+    pStore.set('wp1', remoteRec);
+
+    S.db.projects[0].name = 'IntentoViejo';
+    save('wp1');
+    await webFlush(false);
+
+    // Stored record in IDB was NOT overwritten by stale tab!
+    expect(pStore.get('wp1').data.name).toBe('EditadoEnOtraPestaña');
+    expect(S.wbPausedPids.has('wp1')).toBe(true);
+    const conflictModal = document.querySelector('.md[data-conflict-pid="wp1"]');
+    expect(conflictModal).not.toBeNull();
+    expect(conflictModal.textContent).toContain('Este proyecto cambió en otra pestaña');
+
+    // Clicking "Recargar versión reciente" syncs local state & unpauses
+    conflictModal.querySelector('[data-act="reload"]').click();
+    await new Promise(r => setTimeout(r, 20));
+    expect(S.db.projects[0].name).toBe('EditadoEnOtraPestaña');
+    expect(S.wbPausedPids.has('wp1')).toBe(false);
+
+    // 5. QuotaExceededError: purges projects_bak and succeeds on single retry; persistent quota shows #quotaAlert
+    fidb.peekStore('notas_db_v1', 'projects_bak').set('wp2', { id: 'wp2', rev: 1, data: { id: 'wp2' } });
+    fidb.setQuotaFailures(1, false);
+    S.db.projects[1].name = 'TrasPurgarBak';
+    save('wp2');
+    await webFlush(false);
+    expect(fidb.peekStore('notas_db_v1', 'projects_bak').size).toBe(0);
+    expect(pStore.get('wp2').data.name).toBe('TrasPurgarBak');
+
+    fidb.setQuotaFailures(0, true);
+    S.db.projects[1].name = 'SinEspacioReal';
+    save('wp2');
+    await webFlush(false);
+    expect(document.getElementById('quotaAlert')).not.toBeNull();
+    fidb.setQuotaFailures(0, false);
+  });
+
+  it('hardens .knts with SHA-256 + stats, rejects 1-byte payload tampering, supports legacy .knts, verifies post-write, and confirms image limits', async () => {
+    const p = {
+      id: 'kp1',
+      name: 'Blindado',
+      tagId: '',
+      folders: [{ id: 'kd1', kind: 'draw', name: 'D', color: '#a46bc2', text: '', strokes: [{ c: '#000000', w: 2, p: [[2, 4], [6, 8]] }], x: 0, y: 0, ins: 2, outs: 2, sheet: 'closed' }],
+      links: [],
+      groups: [],
+    };
+    const pkg = mkProjPkg(p, {});
+    const bytes = await empacar(pkg);
+    const unpacked = await desempacar({ size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+    expect(unpacked.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(unpacked.stats).toEqual({ projects: 1, folders: 1, strokes: 1, imgs: 0 });
+
+    // Alter 1 byte of the JSON payload inside gzip (keeping valid gzip framing + valid JSON) -> SHA-256 must reject!
+    const ds = new DecompressionStream('gzip');
+    const dw = ds.writable.getWriter();
+    dw.write(bytes).then(() => dw.close());
+    const rawJson = await new Response(ds.readable).text();
+    const tamperedJson = rawJson.replace('"Blindado"', '"BlindadX"');
+    const cs = new CompressionStream('gzip');
+    const cw = cs.writable.getWriter();
+    cw.write(new TextEncoder().encode(tamperedJson)).then(() => cw.close());
+    const tamperedBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    await expect(
+      desempacar({ size: tamperedBytes.byteLength, arrayBuffer: async () => tamperedBytes.buffer }),
+    ).rejects.toThrow(/corrupto|integridad/i);
+
+    // Legacy .knts without sha256 or stats still opens cleanly
+    const legacyRaw = new TextEncoder().encode(JSON.stringify({ formato: 'knts', version: 1, v: 1, tipo: 'proyecto', proyecto: p }));
+    const legacyUnpacked = await desempacar({ size: legacyRaw.byteLength, arrayBuffer: async () => legacyRaw.buffer });
+    expect(isKntsProj(legacyUnpacked)).toBe(true);
+    expect(legacyUnpacked.proyecto.name).toBe('Blindado');
+
+    // FS post-write verification (guardar writes .tmp -> reads back -> verifies -> renames; deletes .tmp if corrupted on disk)
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+    S.FSOK = true;
+    const okSave = await guardar('prueba.knts', bytes);
+    expect(okSave).toBe(true);
+    expect(mfs.has('Notas/respaldos/prueba.knts')).toBe(true);
+    expect(mfs.has('Notas/respaldos/prueba.knts.tmp')).toBe(false);
+
+    // Corrupting the .tmp readback causes write-verify to abort and delete .tmp without creating final file
+    const origWrite = mfs.writeFile.bind(mfs);
+    mfs.writeFile = async opts => {
+      if (/malo\.knts\.tmp$/.test(opts.path)) {
+        return origWrite(Object.assign({}, opts, { data: u8ToB64(tamperedBytes) }));
+      }
+      return origWrite(opts);
+    };
+    const badSave = await guardar('malo.knts', bytes);
+    expect(badSave).toBe(false);
+    expect(mfs.has('Notas/respaldos/malo.knts')).toBe(false);
+    expect(mfs.has('Notas/respaldos/malo.knts.tmp')).toBe(false);
+    mfs.writeFile = origWrite;
+
+    // Pre-export confirmation when exceeding MAX_PROJ_IMG (50): cancelling writes 0 files
+    const manyFolders = [];
+    for (let i = 0; i < MAX_PROJ_IMG + 3; i++) {
+      const fn = 'img_' + i + '.jpg';
+      mfs.putRaw('Notas/imagenes/' + fn, btoa('jpegdata' + i));
+      manyFolders.push({ id: 'im' + i, kind: 'img', name: 'I' + i, img: fn, th: '', x: 0, y: 0, ins: 2, outs: 2 });
+    }
+    const bigImgProj = { id: 'pimg', name: 'ConFotos', tagId: '', folders: manyFolders, links: [], groups: [] };
+    const expCancelPromise = exportarProyecto(bigImgProj, false);
+    await new Promise(r => setTimeout(r, 20));
+    const askModal = document.querySelector('.md');
+    expect(askModal).not.toBeNull();
+    expect(askModal.textContent).toContain('3');
+    askModal.querySelector('.no').click();
+    expect(await expCancelPromise).toBe(false);
+    expect(mfs.listDirNames('Notas/respaldos').some(f => /ConFotos/.test(f.name))).toBe(false);
+  });
+
+  it('verifies Electron C:\\notas-app-pc atomic write + OneDrive retry helper and preload/main safe-close IPC', async () => {
+    const req = createRequire(import.meta.url);
+    const pcMainPath = 'C:/notas-app-pc/main.js';
+    const pcPreloadPath = 'C:/notas-app-pc/preload.js';
+    const pcMod = req(pcMainPath);
+    expect(typeof pcMod.writeAtomicFile).toBe('function');
+    expect(typeof pcMod.withFsRetry).toBe('function');
+
+    // Test retry on transient OneDrive EBUSY
+    let tries = 0;
+    const val = await pcMod.withFsRetry(async () => {
+      if (++tries < 3) {
+        const e = new Error('OneDrive busy');
+        e.code = 'EBUSY';
+        throw e;
+      }
+      return 'ok';
+    }, [5, 5, 5]);
+    expect(val).toBe('ok');
+    expect(tries).toBe(3);
+
+    // Real disk atomic write + fsync + rename
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notas-t4-'));
+    try {
+      const target = path.join(tmpDir, 'proyecto__1.json');
+      await pcMod.writeAtomicFile(target, Buffer.from('{"id":"1","ok":true}', 'utf8'));
+      expect(fs.readFileSync(target, 'utf8')).toBe('{"id":"1","ok":true}');
+      expect(fs.readdirSync(tmpDir)).toEqual(['proyecto__1.json']);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    const mainSrc = fs.readFileSync(pcMainPath, 'utf8');
+    const preloadSrc = fs.readFileSync(pcPreloadPath, 'utf8');
+    expect(mainSrc).toContain("'fs:writeAtomic'");
+    expect(mainSrc).toContain("'fs:appendFile'");
+    expect(mainSrc).toContain("'fs:rename'");
+    expect(mainSrc).toContain("'app-before-close'");
+    expect(mainSrc).toContain("'app-flush-done'");
+    expect(mainSrc).toContain('3000');
+    expect(preloadSrc).toContain('writeAtomic:');
+    expect(preloadSrc).toContain('appendFile:');
+    expect(preloadSrc).toContain('rename:');
+  });
+
+  it('waits for in-flight fsFlush + journal re-compaction when fsFlush(true) is called while busy (and handles Android rename-over-existing)', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+
+    const drawF = { id: 'd1', kind: 'draw', name: 'L', color: '#3ddc97', text: '', strokes: [], pw: 1000, ph: 1200, pv: 2, x: 0, y: 0, ins: 2, outs: 2, sheet: 'full' };
+    const p1 = { id: 'p1', name: 'RaceFS', tagId: '', folders: [drawF], links: [], groups: [] };
+    mfs.putRaw('Notas/proyectos/' + fname(p1), JSON.stringify(p1));
+
+    S.db = await fsLoad();
+    S.FSOK = true;
+    S.cur = S.db.projects[0];
+
+    // Simulate Android Capacitor throwing OS-PLUG-FILE-0010 when renaming over an existing destination
+    const origRename = mfs.rename.bind(mfs);
+    let slowWriteDone = false;
+    mfs.rename = async opts => {
+      if (mfs.has(opts.to, opts.toDirectory || opts.directory)) {
+        const e = new Error('Destination already exists');
+        e.code = 'OS-PLUG-FILE-0010';
+        throw e;
+      }
+      return origRename(opts);
+    };
+    const origWrite = mfs.writeFile.bind(mfs);
+    let firstProjWrite = true;
+    mfs.writeFile = async opts => {
+      if (firstProjWrite && /RaceFS__p1\.json\.tmp$/.test(opts.path)) {
+        firstProjWrite = false;
+        // While pass 1 write is in flight, a new stroke arrives in the journal!
+        const st2 = { c: '#ff0000', w: 3, p: [[20, 20], [40, 40]] };
+        S.cur.folders[0].strokes.push(st2);
+        await fsAppendJournal('p1', buildJournalEntry('p1', S.cur.folders[0], null, { op: 'stroke_add', stroke: st2 }));
+        await new Promise(r => setTimeout(r, 25));
+        slowWriteDone = true;
+      }
+      return origWrite(opts);
+    };
+
+    // Start first stroke + fsFlush(false), then immediately call fsFlush(true) while busy
+    const st1 = { c: '#000000', w: 2, p: [[1, 1], [5, 5]] };
+    S.cur.folders[0].strokes.push(st1);
+    await fsAppendJournal('p1', buildJournalEntry('p1', S.cur.folders[0], null, { op: 'stroke_add', stroke: st1 }));
+    S.fsDirty.add('p1');
+    const pFirst = fsFlush(false);
+    const pClose = fsFlush(true);
+
+    await pClose;
+    expect(slowWriteDone).toBe(true);
+    await pFirst;
+
+    // Both strokes compacted cleanly into .json AND .journal.ndjson deleted (0 duplicate strokes on reload)
+    expect(mfs.has('Notas/proyectos/p1.journal.ndjson')).toBe(false);
+    expect(JSON.parse(mfs.getRaw('Notas/proyectos/' + fname(p1))).folders[0].strokes.length).toBe(2);
+  });
+
+  it('serializes concurrent webFlush(true) calls in 1 tab without false multi-tab conflicts', async () => {
+    const fidb = createFakeIndexedDB();
+    globalThis.indexedDB = fidb;
+
+    S.db = await webLoad();
+    S.webReady = true;
+    const p = { id: 'wconc', name: 'Inicial', tagId: '', folders: [], links: [], groups: [] };
+    S.db.projects.push(p);
+    save('wconc');
+    await webFlush(false);
+    const rev0 = getWebProjRev('wconc');
+    expect(rev0).toBe(1);
+
+    // Trigger visibilitychange + pagehide style concurrent webFlush(true) on the same dirty project
+    p.name = 'CambioUnico';
+    save('wconc');
+    const f1 = webFlush(true);
+    const f2 = webFlush(true);
+    await Promise.all([f1, f2]);
+
+    expect(document.querySelector('.md[data-conflict-pid="wconc"]')).toBeNull();
+    expect(S.wbPausedPids.has('wconc')).toBe(false);
+    expect(getWebProjRev('wconc')).toBe(2);
+    expect(fidb.peekStore('notas_db_v1', 'projects').get('wconc').data.name).toBe('CambioUnico');
+  });
+
+  it('ignores stale localStorage EMERG_KEY (baseRev < stored.rev) on webLoad() so newer tab data is never overwritten', async () => {
+    const fidb = createFakeIndexedDB();
+    globalThis.indexedDB = fidb;
+
+    S.db = await webLoad();
+    S.webReady = true;
+    const p = {
+      id: 'wemerg',
+      name: 'VersionRecienteRev3',
+      tagId: '',
+      folders: [{ id: 'd1', kind: 'draw', name: 'D', color: '#3ddc97', text: '', strokes: [{ c: '#000000', w: 2, p: [[1, 1], [2, 2]] }], pw: 800, ph: 800, pv: 2, x: 0, y: 0, ins: 2, outs: 2 }],
+      links: [],
+      groups: [],
+    };
+    S.db.projects.push(p);
+    save('wemerg');
+    await webFlush(false); // rev 1
+    p.name = 'VersionRecienteRev2';
+    save('wemerg');
+    await webFlush(false); // rev 2
+    p.name = 'VersionRecienteRev3';
+    save('wemerg');
+    await webFlush(false); // rev 3
+
+    // Inject a stale emergency lifeline left behind by an older tab at baseRev = 1
+    localStorage.setItem('notas_v1_jnl_emerg', JSON.stringify({
+      tabId: 'oldtab',
+      ts: Date.now() + 5000,
+      entries: [
+        { op: 'stroke_add', pid: 'wemerg', fid: 'd1', baseRev: 1, opId: 'old:1', ts: Date.now() + 5000, stroke: { c: '#ff0000', w: 4, d: [50, 50, 10, 10] } },
+      ],
+      dirtyProjs: [
+        { id: 'wemerg', baseRev: 1, data: Object.assign({}, p, { name: 'VersionViejaObsoletaRev1' }) },
+      ],
+    }));
+
+    webAbruptStopForTest();
+    const loaded = await webLoad();
+    expect(loaded.projects[0].name).toBe('VersionRecienteRev3');
+    expect(loaded.projects[0].folders[0].strokes.length).toBe(1);
+    expect(localStorage.getItem('notas_v1_jnl_emerg')).toBeNull();
+  });
+});
+
 describe('built singlefile index.html', () => {
   it('exists, preserves PROD invariants, exposes APP_VER for Electron sync, and boots cleanly in jsdom', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.4\.1'/);
+    expect(built).toMatch(/const APP_VER='1\.5\.0'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV__|\[DEV/);

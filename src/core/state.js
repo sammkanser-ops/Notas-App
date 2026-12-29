@@ -1,9 +1,11 @@
 export const K = 'notas_v1';
 export const ROOT = 'Notas';
 export const IMG = 'imagenes';
-export const APP_VER = '1.4.1';
+export const APP_VER = '1.5.0';
 export const PATCH = [
-  'Corregidas las líneas finas de 1 px (costuras) que podían aparecer en el fondo del mapa entre zonas contiguas al hacer zoom o usar escalas de pantalla fraccionarias (125%, 150%).',
+  'Guardado atómico blindado y diario incremental de trazos: dibujar en lienzos grandes guarda al instante sin pausas y protege tus proyectos ante cierres inesperados o bloqueos de OneDrive.',
+  'Almacenamiento web por proyecto con protección entre pestañas abiertas y recuperación de emergencia al cerrar el navegador.',
+  'Archivos .knts blindados con verificación criptográfica de integridad (SHA-256), validación post-escritura y aviso previo si un respaldo supera el límite de imágenes.',
 ];
 
 export const KNTS_VER = 2;
@@ -36,9 +38,12 @@ export const GPAL = ['#0008ff', '#ffa200', '#9000ff', '#00bbff', '#a8004e', '#00
 export const PAL = ['#ff000d', '#ff009e', '#ac00ff', '#0007ff', '#00ffed', '#00ff9e', '#ffdc00', '#ffffff'];
 
 export const getCap = () => (typeof window !== 'undefined' && window.Capacitor ? window.Capacitor : null);
-export const NAT = !!(getCap() && typeof getCap().isNativePlatform === 'function' && getCap().isNativePlatform());
+export const isNat = () => { const c = getCap(); return !!(c && typeof c.isNativePlatform === 'function' && c.isNativePlatform()); };
+export const NAT = isNat();
 export const FS = NAT && getCap().Plugins ? getCap().Plugins.Filesystem : null;
 export const SH = NAT && getCap().Plugins ? getCap().Plugins.Share : null;
+export const getFS = () => { const c = getCap(); return (isNat() && c && c.Plugins && c.Plugins.Filesystem) || FS; };
+export const getSH = () => { const c = getCap(); return (isNat() && c && c.Plugins && c.Plugins.Share) || SH; };
 
 export const S = {
   db: { tags: [], projects: [] },
@@ -70,12 +75,18 @@ export const S = {
   fsDirty: new Set(),
   lastF: new Map(),
   fsBad: new Set(),
+  fsImgGcBlocked: false,
   wt0: 0,
   lastImgs: new Set(),
   imgKeep: false,
   imc: new Map(),
   webReady: false,
   wbDirty: false,
+  wbDirtyPids: new Set(),
+  wbDeletedPids: new Set(),
+  wbMetaDirty: false,
+  wbAll: false,
+  wbPausedPids: new Set(),
   saveErr: 0,
   macRo: false,
   macView: 'matrix',

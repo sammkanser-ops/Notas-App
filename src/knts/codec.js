@@ -1,5 +1,4 @@
 import {
-  FS,
   IMG,
   K,
   KNTS_VER,
@@ -10,25 +9,138 @@ import {
   MAX_MACRO_IMG,
   MAX_PROJ_BYTES,
   MAX_PROJ_IMG,
-  NAT,
   ROOT,
-  SH,
   SHARE_API,
   SHARE_MAX_BYTES,
   SHARE_TTL_DAYS,
   S,
   URL_PUBLICA,
+  getFS,
+  getSH,
+  isNat,
 } from '../core/state.js';
 import { ask, aviso, copiarTexto, esc, hoy, modal, msg, uid } from '../core/dom.js';
 import { applyTheme } from '../core/color.js';
 import { allFolders, norm, tag } from '../core/model.js';
-import { withBusy } from '../storage/busy.js';
+import { hideBusy, showBusy, withBusy } from '../storage/busy.js';
 import { save } from '../storage/web.js';
-import { collectImgs, fsMk, webImgNote } from '../storage/fs.js';
+import { collectImgs, fsMk, fsRename, fsWriteAtomic, webImgNote } from '../storage/fs.js';
 
 export const isV2Proj = p => !!(p && (p.type === 'matrix' || p.type === 'macro'));
 export const kntsVerFor = p => (isV2Proj(p) ? 2 : 1);
 export const isKntsProj = d => !!(d && ((d.formato === 'knts' && typeof d.version === 'number' && d.version >= 1 && d.version <= KNTS_VER && d.tipo === 'proyecto') || (d.tipo === 'proyecto' && d.v === 1)));
+
+// --- Integrity hashing (SHA-256 via WebCrypto + pure-JS SHA-256 verifier + IEEE CRC-32 fallback for HTTP) ---
+let _crcTbl = null;
+export function crc32Hex(u8) {
+  if (!_crcTbl) {
+    _crcTbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      _crcTbl[i] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < u8.length; i++) crc = _crcTbl[(crc ^ u8[i]) & 0xff] ^ (crc >>> 8);
+  return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+}
+
+const _K256 = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256PureHex(u8) {
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  const len = u8.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const padLen = (((len + 9 + 63) >> 6) << 6);
+  const buf = new Uint8Array(padLen);
+  buf.set(u8);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(padLen - 8, bitLenHi, false);
+  dv.setUint32(padLen - 4, bitLenLo, false);
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const W = new Uint32Array(64);
+  for (let off = 0; off < padLen; off += 64) {
+    for (let i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + _K256[i] + W[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map(v => v.toString(16).padStart(8, '0')).join('');
+}
+
+async function sha256Hex(u8) {
+  const cr = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+  if (cr && cr.subtle && typeof cr.subtle.digest === 'function') {
+    const ab = u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength
+      ? u8.buffer
+      : u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    const dig = await cr.subtle.digest('SHA-256', ab);
+    return Array.from(new Uint8Array(dig)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return sha256PureHex(u8);
+}
+
+async function signPayloadBytes(u8) {
+  return { hashAlg: 'sha256', sha256: await sha256Hex(u8) };
+}
+
+export function calcKntsStats(pkg) {
+  if (!pkg || typeof pkg !== 'object') return { projects: 0, folders: 0, strokes: 0, imgs: 0 };
+  const projs = pkg.tipo === 'proyecto' && pkg.proyecto && typeof pkg.proyecto === 'object'
+    ? [pkg.proyecto]
+    : Array.isArray(pkg.projects)
+      ? pkg.projects.filter(p => p && typeof p === 'object')
+      : [];
+  let folders = 0, strokes = 0;
+  for (const p of projs) {
+    const fsL = allFolders(p);
+    folders += fsL.length;
+    for (const f of fsL) {
+      if (f && f.kind === 'draw' && Array.isArray(f.strokes)) {
+        for (const s of f.strokes) {
+          if (s && ((Array.isArray(s.d) && s.d.length >= 2) || (Array.isArray(s.p) && s.p.length >= 1))) strokes++;
+        }
+      }
+    }
+  }
+  const imgs = pkg.imagenes && typeof pkg.imagenes === 'object' ? Object.keys(pkg.imagenes).length : 0;
+  return { projects: projs.length, folders, strokes, imgs };
+}
+
+function stripIntegrityFields(obj) {
+  const copy = Object.assign({}, obj);
+  delete copy.sha256;
+  delete copy.crc32;
+  delete copy.hashAlg;
+  return copy;
+}
 
 export const mkProjPkg = (p, imgs) => {
   const t = tag(p.tagId);
@@ -157,21 +269,34 @@ async function readLim(stream, maxBytes) {
 }
 
 export async function empacar(obj) {
-  const raw = new TextEncoder().encode(JSON.stringify(obj));
-  if (typeof CompressionStream === 'function') {
-    try {
-      const cs = new CompressionStream('gzip');
-      const w = cs.writable.getWriter();
-      const wp = w.write(raw).then(() => w.close());
-      const res = await readLim(cs.readable, MAX_KNTS_READ);
-      await wp;
-      return res;
-    } catch (_) {}
+  let toPack = obj;
+  if (obj && typeof obj === 'object' && obj.formato === 'knts') {
+    const base = JSON.parse(JSON.stringify(stripIntegrityFields(obj)));
+    base.stats = calcKntsStats(base);
+    const canonBytes = new TextEncoder().encode(JSON.stringify(base));
+    if (canonBytes.byteLength > MAX_KNTS_READ) {
+      throw new Error('El archivo es demasiado grande');
+    }
+    const sig = await signPayloadBytes(canonBytes);
+    toPack = Object.assign({ formato: base.formato, version: base.version }, sig, base);
   }
-  return raw;
+  const raw = new TextEncoder().encode(JSON.stringify(toPack));
+  if (raw.byteLength > MAX_KNTS_READ) {
+    throw new Error('El archivo es demasiado grande');
+  }
+  if (typeof CompressionStream !== 'function') {
+    aviso('Navegador sin compresión gzip: exportando .knts sin comprimir');
+    return raw;
+  }
+  const cs = new CompressionStream('gzip');
+  const w = cs.writable.getWriter();
+  const wp = w.write(raw).then(() => w.close());
+  const res = await readLim(cs.readable, MAX_KNTS_READ);
+  await wp;
+  return res;
 }
 
-export async function desempacar(file, maxBytes = MAX_KNTS_READ) {
+export async function desempacar(file, maxBytes = MAX_KNTS_READ, opts = {}) {
   const buf = file.arrayBuffer
     ? await file.arrayBuffer()
     : await new Promise((res, rej) => {
@@ -199,44 +324,133 @@ export async function desempacar(file, maxBytes = MAX_KNTS_READ) {
   if (d && d.formato === 'knts' && typeof d.version === 'number' && d.version > KNTS_VER) {
     throw new Error('Actualiza la app para abrir este archivo');
   }
-  return decObj(d);
+
+  // Verify cryptographic / CRC integrity before decoding if present (100% retrocompatible with legacy files without hash)
+  if (d && typeof d === 'object' && (typeof d.sha256 === 'string' || typeof d.crc32 === 'string')) {
+    const clean = stripIntegrityFields(d);
+    const canonBytes = new TextEncoder().encode(JSON.stringify(clean));
+    const alg = d.hashAlg || (typeof d.sha256 === 'string' ? 'sha256' : 'crc32');
+    const expected = String(alg === 'crc32' ? (d.crc32 || d.sha256) : d.sha256).toLowerCase();
+    const actual = (alg === 'crc32' ? crc32Hex(canonBytes) : await sha256Hex(canonBytes)).toLowerCase();
+    if (!expected || actual !== expected) {
+      throw new Error('El archivo .knts está corrupto o incompleto (hash de integridad inválido)');
+    }
+  }
+
+  decObj(d);
+
+  // Compare stats after norm() to detect any silent drops
+  if (d && typeof d === 'object' && d.stats && typeof d.stats === 'object') {
+    let probe = null;
+    if (d.tipo === 'proyecto' && d.proyecto && typeof d.proyecto === 'object') {
+      probe = norm({ tags: [], projects: [JSON.parse(JSON.stringify(d.proyecto))] });
+    } else if (Array.isArray(d.projects)) {
+      probe = norm({ tags: [], projects: JSON.parse(JSON.stringify(d.projects)) });
+    }
+    if (probe) {
+      const actual = calcKntsStats({
+        tipo: 'respaldo',
+        projects: probe.projects,
+        imagenes: d.imagenes,
+      });
+      const exp = d.stats;
+      const diffs = [];
+      if (typeof exp.projects === 'number' && actual.projects !== exp.projects) diffs.push('proyectos ' + actual.projects + '/' + exp.projects);
+      if (typeof exp.folders === 'number' && actual.folders !== exp.folders) diffs.push('carpetas ' + actual.folders + '/' + exp.folders);
+      if (typeof exp.strokes === 'number' && actual.strokes !== exp.strokes) diffs.push('trazos ' + actual.strokes + '/' + exp.strokes);
+      if (typeof exp.imgs === 'number' && actual.imgs !== exp.imgs) diffs.push('imágenes ' + actual.imgs + '/' + exp.imgs);
+      if (diffs.length) {
+        d._statsDiff = { expected: exp, actual, diffs };
+        if (opts && opts.strictStats) {
+          throw new Error('Discrepancia en datos verificados (' + diffs.join(', ') + ')');
+        }
+        if (!(opts && opts.silent)) {
+          aviso('Atención: discrepancia de datos en el archivo (' + diffs.join(', ') + ')');
+        }
+      }
+    }
+  }
+
+  return d;
+}
+
+export async function verifyKntsBytes(u8) {
+  if (!(u8 instanceof Uint8Array) || !u8.byteLength) throw new Error('Archivo .knts vacío');
+  const slice = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  return desempacar({ size: u8.byteLength, arrayBuffer: async () => slice }, MAX_KNTS_READ, { strictStats: true, silent: true });
 }
 
 export async function guardar(name, data, opts) {
   const isBin = data instanceof Uint8Array;
-  if (FS && S.FSOK) {
-    if (opts && opts.share && SH && isBin) {
+  const isKnts = isBin && /\.knts$/i.test(name);
+  const fs = getFS();
+  const sh = getSH();
+
+  if (fs && S.FSOK) {
+    if (opts && opts.share && sh && isBin) {
+      const tmpCache = name + '.tmp';
       try {
-        await FS.writeFile({ path: name, data: u8ToB64(data), directory: 'CACHE' });
-        const u = await FS.getUri({ path: name, directory: 'CACHE' });
-        await SH.share({ title: opts.title || name, url: u.uri, dialogTitle: 'Compartir' });
-        return;
+        await fs.writeFile({ path: tmpCache, data: u8ToB64(data), directory: 'CACHE' });
+        if (isKnts) {
+          const rb = await fs.readFile({ path: tmpCache, directory: 'CACHE' });
+          const backU8 = b64ToU8(rb && rb.data);
+          if (backU8.byteLength !== data.byteLength) throw new Error('Tamaño escrito no coincide');
+          await verifyKntsBytes(backU8);
+        }
+        await fsRename(tmpCache, name, 'CACHE', 'CACHE');
+        const u = await fs.getUri({ path: name, directory: 'CACHE' });
+        await sh.share({ title: opts.title || name, url: u.uri, dialogTitle: 'Compartir' });
+        return true;
       } catch (e) {
-        if (/cancel|abort|dismiss/i.test(msg(e))) return;
+        try { await fs.deleteFile({ path: tmpCache, directory: 'CACHE' }); } catch (_) {}
+        if (/cancel|abort|dismiss/i.test(msg(e))) return false;
       }
     }
+    const rel = ROOT + '/respaldos/' + name;
+    const tmpRel = rel + '.tmp';
     try {
-      await fsMk(ROOT + '/respaldos');
-      const req = isBin
-        ? { path: ROOT + '/respaldos/' + name, data: u8ToB64(data), directory: S.DIR }
-        : { path: ROOT + '/respaldos/' + name, data, directory: S.DIR, encoding: 'utf8' };
-      await FS.writeFile(req);
-      aviso((name.endsWith('.knts') ? 'Archivo' : 'Respaldo') + ' guardado en ' + (S.DIR === 'DOCUMENTS' ? 'Documentos/' : '') + ROOT + '/respaldos/' + name);
+      await fsMk(ROOT + '/respaldos', S.DIR);
+      if (isBin) {
+        await fs.writeFile({ path: tmpRel, data: u8ToB64(data), directory: S.DIR });
+        if (isKnts) {
+          const rb = await fs.readFile({ path: tmpRel, directory: S.DIR });
+          const backU8 = b64ToU8(rb && rb.data);
+          if (backU8.byteLength !== data.byteLength) throw new Error('Archivo truncado al escribir');
+          await verifyKntsBytes(backU8);
+        }
+        await fsRename(tmpRel, rel, S.DIR, S.DIR);
+      } else {
+        await fsWriteAtomic(rel, data, S.DIR, 'utf8');
+      }
+      aviso((name.endsWith('.knts') ? 'Archivo' : 'Respaldo') + ' verificado y guardado en ' + (S.DIR === 'DOCUMENTS' ? 'Documentos/' : '') + rel);
+      return true;
     } catch (e) {
-      aviso('No se pudo guardar el archivo: ' + msg(e));
+      try { await fs.deleteFile({ path: tmpRel, directory: S.DIR }); } catch (_) {}
+      aviso('No se pudo guardar o verificar el archivo: ' + msg(e));
+      return false;
     }
-    return;
   }
+
+  // Web mode: verify .knts integrity in memory before sharing or triggering download
+  if (isKnts) {
+    try {
+      await verifyKntsBytes(data);
+    } catch (e) {
+      aviso('No se pudo verificar el archivo .knts: ' + msg(e));
+      return false;
+    }
+  }
+
   const mime = isBin ? 'application/octet-stream' : name.endsWith('.json') ? 'application/json' : 'text/markdown';
-  if (opts && opts.share && isBin && navigator.share && navigator.canShare && typeof File === 'function') {
+  if (opts && opts.share && isBin && typeof navigator !== 'undefined' && navigator.share && navigator.canShare && typeof File === 'function') {
     try {
       const fl = new File([data], name, { type: mime });
       if (navigator.canShare({ files: [fl] })) {
         await navigator.share({ title: opts.title || name, files: [fl] });
-        return;
+        return true;
       }
     } catch (e) {
-      if (e && e.name === 'AbortError') return;
+      if (e && e.name === 'AbortError') return false;
     }
   }
   try {
@@ -249,8 +463,10 @@ export async function guardar(name, data, opts) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(u), 4000);
+    return true;
   } catch (_) {
     aviso('No se pudo guardar el archivo');
+    return false;
   }
 }
 
@@ -320,53 +536,85 @@ export function aMd() {
   return o;
 }
 
+function confirmImgOmission(skip, miss, resumeLbl) {
+  if (typeof document === 'undefined' || !document.body) return Promise.resolve(false);
+  hideBusy();
+  return new Promise(res => {
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      if (ok && S.bkBusy) showBusy(resumeLbl || 'Exportando…');
+      res(ok);
+    };
+    const extra = miss ? ' (además ' + miss + ' no se encontraron en disco)' : '';
+    const m = modal(
+      '<div><b>Límite de imágenes superado</b></div><div style="font-size:13.5px;line-height:1.4">Quedarán fuera <b>' + skip + '</b> imagen(es) por superar el tope permitido' + esc(extra) + '. ¿Deseas exportar el archivo sin esas imágenes o cancelar?</div>',
+      () => { finish(true); },
+      'Continuar sin ellas',
+    );
+    const noBtn = m.querySelector('.no');
+    if (noBtn) noBtn.onclick = () => { m.remove(); finish(false); };
+  });
+}
+
 export async function exportarProyecto(p, share = true) {
-  const imgs = {};
-  let err = 0, nImg = 0;
+  const fs = getFS();
   const isMac = p.type === 'macro';
   const maxImg = isMac ? MAX_MACRO_IMG : MAX_PROJ_IMG;
   const maxBytes = isMac ? MAX_MACRO_BYTES : MAX_PROJ_BYTES;
   const fsAllP = allFolders(p);
   const hasImg = fsAllP.some(f => f && f.kind === 'img');
-  if (FS && S.FSOK) {
-    for (const f of fsAllP) {
-      if (f && f.kind === 'img' && /^[\w-]+\.jpg$/.test(f.img) && !imgs[f.img]) {
-        if (++nImg > maxImg) { aviso('No se puede exportar: demasiadas imágenes (máx. ' + maxImg + ')'); return; }
-        try {
-          const r = await FS.readFile({ path: ROOT + '/' + IMG + '/' + f.img, directory: S.DIR });
-          if (typeof r.data !== 'string' || r.data.length >= 8e6) { aviso('No se puede exportar: una imagen supera el límite permitido'); return; }
-          imgs[f.img] = r.data;
-        } catch (_) { err++; }
-      }
-    }
+  const { imgs, miss, skip } = await collectImgs({ projects: [p] }, { maxCount: maxImg, maxTotal: maxBytes });
+  if (skip > 0) {
+    const ok = await confirmImgOmission(skip, miss, share ? 'Preparando archivo…' : 'Exportando proyecto…');
+    if (!ok) return false;
   }
   const pkg = mkProjPkg(p, imgs);
   if (new Blob([JSON.stringify(pkg)]).size > maxBytes) {
     aviso('No se puede exportar: el archivo supera los ' + Math.round(maxBytes / (1024 * 1024)) + ' MB');
-    return;
+    return false;
   }
   const snm = String(p.name || 'proyecto').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 40) || 'proyecto';
-  const bytes = await empacar(pkg);
-  await guardar('proyecto-' + snm + '-' + hoy() + '.knts', bytes, { share: !!share, title: p.name });
-  if (err) aviso('Exportado, pero ' + err + ' imagen(es) no se encontraron');
-  else if (!(FS && S.FSOK) && hasImg) aviso('Exportado (.knts); en versión web no se incluyen las imágenes originales');
+  let bytes;
+  try {
+    bytes = await empacar(pkg);
+  } catch (e) {
+    aviso('No se pudo empacar el proyecto: ' + msg(e));
+    return false;
+  }
+  const saved = await guardar('proyecto-' + snm + '-' + hoy() + '.knts', bytes, { share: !!share, title: p.name });
+  if (!saved) return false;
+  if (miss && !skip) aviso('Exportado, pero ' + miss + ' imagen(es) no se encontraron');
+  else if (!(fs && S.FSOK) && hasImg) aviso('Exportado (.knts); en versión web no se incluyen las imágenes originales');
+  return true;
 }
 
 export async function exportarRespaldo() {
-  const { imgs, miss, skip } = await collectImgs(S.db);
+  const fs = getFS();
+  const { imgs, miss, skip } = await collectImgs(S.db, { maxCount: 200, maxTotal: 45e6 });
+  if (skip > 0) {
+    const ok = await confirmImgOmission(skip, miss, 'Exportando respaldo…');
+    if (!ok) return false;
+  }
   const hasI = Object.keys(imgs).length > 0;
   const hasImgNode = S.db.projects.some(p => allFolders(p).some(f => f && f.kind === 'img'));
   const pkg = Object.assign({ formato: 'knts', version: S.db.projects.some(isV2Proj) ? 2 : 1, tipo: 'respaldo' }, encDb(S.db), hasI ? { imagenes: imgs } : {});
-  const bytes = await empacar(pkg);
-  await guardar('notas-respaldo-' + hoy() + '.knts', bytes);
-  if (miss || skip) {
-    const m = [];
-    if (miss) m.push(miss + ' no encontrada(s)');
-    if (skip) m.push(skip + ' omitida(s) por límite');
-    aviso('Respaldo guardado; imágenes: ' + m.join(', '));
-  } else if (!(FS && S.FSOK) && hasImgNode) {
+  let bytes;
+  try {
+    bytes = await empacar(pkg);
+  } catch (e) {
+    aviso('No se pudo generar el respaldo: ' + msg(e));
+    return false;
+  }
+  const saved = await guardar('notas-respaldo-' + hoy() + '.knts', bytes);
+  if (!saved) return false;
+  if (miss && !skip) {
+    aviso('Respaldo guardado; imágenes: ' + miss + ' no encontrada(s)');
+  } else if (!(fs && S.FSOK) && hasImgNode) {
     aviso('Respaldo guardado; en versión web no se incluyen las imágenes originales');
   }
+  return true;
 }
 
 export function restaurarRespaldo(d, btn) {
@@ -374,18 +622,19 @@ export function restaurarRespaldo(d, btn) {
   ask(
     'Se reemplazarán tus datos actuales por el respaldo (' + d.projects.length + ' proyectos). Se guarda una copia de lo actual por si acaso.',
     () => withBusy('Restaurando respaldo…', async () => {
+      const fs = getFS();
       let preNote = '';
-      if (FS && S.FSOK) {
+      if (fs && S.FSOK) {
         try {
           const { imgs: pi, miss: pm, skip: ps } = await collectImgs(S.db);
           const prevObj = Object.assign({}, S.db, Object.keys(pi).length ? { imagenes: pi } : {});
-          await fsMk(ROOT + '/respaldos');
-          await FS.writeFile({ path: ROOT + '/respaldos/notas-antes-restaurar-' + hoy() + '-' + Date.now() + '.json', data: JSON.stringify(prevObj), directory: S.DIR, encoding: 'utf8' });
+          await fsMk(ROOT + '/respaldos', S.DIR);
+          await fsWriteAtomic(ROOT + '/respaldos/notas-antes-restaurar-' + hoy() + '-' + Date.now() + '.json', JSON.stringify(prevObj), S.DIR, 'utf8');
           try {
-            const rf = await FS.readdir({ path: ROOT + '/respaldos', directory: S.DIR });
+            const rf = await fs.readdir({ path: ROOT + '/respaldos', directory: S.DIR });
             const autos = (rf.files || []).map(x => (typeof x === 'string' ? x : x.name)).filter(nm => /^notas-antes-restaurar-.*\.json$/i.test(nm)).sort().reverse();
             for (const old of autos.slice(5)) {
-              try { await FS.deleteFile({ path: ROOT + '/respaldos/' + old, directory: S.DIR }); } catch (_) {}
+              try { await fs.deleteFile({ path: ROOT + '/respaldos/' + old, directory: S.DIR }); } catch (_) {}
             }
           } catch (_) {}
           if (pm || ps) {
@@ -403,8 +652,8 @@ export function restaurarRespaldo(d, btn) {
       const nd = norm(d);
       let miss = 0;
       const hasImg = nd.projects.some(p => allFolders(p).some(fo => fo && fo.kind === 'img'));
-      if (FS && S.FSOK && imIn) {
-        await fsMk(ROOT + '/' + IMG);
+      if (fs && S.FSOK && imIn) {
+        await fsMk(ROOT + '/' + IMG, S.DIR);
         const done = new Set();
         for (const p of nd.projects) {
           for (const fo of allFolders(p)) {
@@ -412,10 +661,10 @@ export function restaurarRespaldo(d, btn) {
               done.add(fo.img);
               const b = imIn[fo.img];
               if (typeof b === 'string' && b.length > 0 && b.length < 8e6 && /^[A-Za-z0-9+/=\s]+$/.test(b)) {
-                try { await FS.writeFile({ path: ROOT + '/' + IMG + '/' + fo.img, data: b, directory: S.DIR }); S.imc.delete(fo.img); }
+                try { await fsWriteAtomic(ROOT + '/' + IMG + '/' + fo.img, b, S.DIR, ''); S.imc.delete(fo.img); }
                 catch (_) { miss++; }
               } else {
-                try { await FS.readFile({ path: ROOT + '/' + IMG + '/' + fo.img, directory: S.DIR }); }
+                try { await fs.readFile({ path: ROOT + '/' + IMG + '/' + fo.img, directory: S.DIR }); }
                 catch (_) { miss++; }
               }
             }
@@ -425,12 +674,13 @@ export function restaurarRespaldo(d, btn) {
       S.imgKeep = true;
       S.db = nd;
       S.fsAll = true;
+      S.wbAll = true;
       applyTheme(S.db.theme);
       S.lp = Date.now();
       save();
       S.ftag = null;
       if (S.fn.menu) S.fn.menu();
-      aviso((FS && S.FSOK ? 'Respaldo restaurado (copia previa en ' + ROOT + '/respaldos/)' : (hasImg ? 'Respaldo restaurado (' + webImgNote() + ')' : 'Respaldo restaurado')) + preNote + (miss ? '; faltan ' + miss + ' imagen(es)' : ''));
+      aviso((fs && S.FSOK ? 'Respaldo restaurado (copia previa en ' + ROOT + '/respaldos/)' : (hasImg ? 'Respaldo restaurado (' + webImgNote() + ')' : 'Respaldo restaurado')) + preNote + (miss ? '; faltan ' + miss + ' imagen(es)' : ''));
     }, btn),
   );
 }
@@ -450,6 +700,7 @@ export async function importarProyecto(d) {
   const np = n.projects[0];
   if (!np) { aviso('No se pudo leer el proyecto'); return; }
   ask('Se añadirá el proyecto "' + np.name + '"; no se modifican tus otros proyectos.', async () => {
+    const fs = getFS();
     np.id = uid();
     let miss = 0;
     const fsAllP = allFolders(np);
@@ -460,8 +711,8 @@ export async function importarProyecto(d) {
       if (!ex) { ex = { id: uid(), name: tg.name, color: tg.color }; S.db.tags.push(ex); }
       np.tagId = ex.id;
     } else np.tagId = '';
-    if (FS && S.FSOK) {
-      await fsMk(ROOT + '/' + IMG);
+    if (fs && S.FSOK) {
+      await fsMk(ROOT + '/' + IMG, S.DIR);
       const remap = new Map();
       for (const f of fsAllP) {
         if (f.kind === 'img') {
@@ -471,7 +722,7 @@ export async function importarProyecto(d) {
               let nn = remap.get(f.img);
               if (!nn) {
                 nn = uid() + uid() + '.jpg';
-                try { await FS.writeFile({ path: ROOT + '/' + IMG + '/' + nn, data: b, directory: S.DIR }); remap.set(f.img, nn); }
+                try { await fsWriteAtomic(ROOT + '/' + IMG + '/' + nn, b, S.DIR, ''); remap.set(f.img, nn); }
                 catch (_) { nn = ''; }
               }
               f.img = nn;
@@ -482,10 +733,10 @@ export async function importarProyecto(d) {
       }
     }
     S.db.projects.push(np);
-    S.fsAll = true;
-    save();
+    S.wbMetaDirty = true;
+    save(np.id);
     if (S.fn.menu) S.fn.menu();
-    aviso(miss ? 'Importado; faltan ' + miss + ' imágenes' : (!(FS && S.FSOK) && hasImg ? 'Proyecto importado (' + webImgNote() + ')' : 'Proyecto "' + np.name + '" importado'));
+    aviso(miss ? 'Importado; faltan ' + miss + ' imágenes' : (!(fs && S.FSOK) && hasImg ? 'Proyecto importado (' + webImgNote() + ')' : 'Proyecto "' + np.name + '" importado'));
   });
 }
 
@@ -541,8 +792,9 @@ export async function crearLinkCorto(p) {
 }
 
 async function enviarUrl(url, title) {
-  if (NAT && SH) {
-    try { await SH.share({ title: title || 'Proyecto', url, dialogTitle: 'Compartir link' }); return; }
+  const sh = getSH();
+  if (isNat() && sh) {
+    try { await sh.share({ title: title || 'Proyecto', url, dialogTitle: 'Compartir link' }); return; }
     catch (e) { if (/cancel|abort|dismiss/i.test(msg(e))) return; }
   } else if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try { await navigator.share({ title: title || 'Proyecto', url }); return; }
@@ -617,7 +869,7 @@ async function importarLinkCorto(id) {
     await importarProyecto(d);
   } catch (e) {
     const em = msg(e);
-    aviso(/actualiza|demasiado grande|soporte|venci|no se pudo cargar/i.test(em) ? em : 'No se pudo abrir el link; revisa tu conexión');
+    aviso(/actualiza|demasiado grande|soporte|venci|no se pudo cargar|corrupto|integridad/i.test(em) ? em : 'No se pudo abrir el link; revisa tu conexión');
   } finally {
     linkBusy = false;
   }
@@ -698,15 +950,16 @@ export async function abrirArchivoUri(url) {
   if (openUriBusy) return;
   openUriBusy = true;
   try {
+    const fs = getFS();
     if (S.fsErr) { aviso('Modo solo lectura: no se puede abrir sin acceso a los archivos'); return; }
-    if (!(FS && S.FSOK)) { aviso('No se pudo acceder al archivo'); return; }
-    if (typeof FS.stat === 'function') {
+    if (!(fs && S.FSOK)) { aviso('No se pudo acceder al archivo'); return; }
+    if (typeof fs.stat === 'function') {
       try {
-        const st = await FS.stat({ path: url });
+        const st = await fs.stat({ path: url });
         if (st && typeof st.size === 'number' && st.size > MAX_KNTS_READ) { aviso('El archivo es demasiado grande (máx. 65 MB)'); return; }
       } catch (_) {}
     }
-    const r = await FS.readFile({ path: url });
+    const r = await fs.readFile({ path: url });
     const u8 = b64ToU8(r && r.data);
     if (!u8.byteLength) { aviso('El archivo está vacío o no se pudo leer'); return; }
     if (u8.byteLength > MAX_KNTS_READ) { aviso('El archivo es demasiado grande (máx. 65 MB)'); return; }
@@ -721,7 +974,7 @@ export async function abrirArchivoUri(url) {
     aviso('Este archivo no es un proyecto ni respaldo de Notas App');
   } catch (e) {
     const em = msg(e);
-    aviso(/actualiza|demasiado grande|soporte/i.test(em) ? em : 'Este archivo no es un proyecto ni respaldo válido de Notas App');
+    aviso(/actualiza|demasiado grande|soporte|corrupto|integridad/i.test(em) ? em : 'Este archivo no es un proyecto ni respaldo válido de Notas App');
   } finally {
     openUriBusy = false;
   }

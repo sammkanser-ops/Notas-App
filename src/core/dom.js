@@ -1,4 +1,4 @@
-import { FS, S } from './state.js';
+import { S, getFS } from './state.js';
 
 export const $ = s => document.querySelector(s);
 export const uid = () => Math.random().toString(36).slice(2, 9);
@@ -157,7 +157,7 @@ export function bsheet(h, ok, lab, del, setup, onx) {
 export function elegir(cb) {
   const m = document.createElement('div');
   m.className = 'md';
-  m.innerHTML = '<div class="bx"><div>¿Qué tipo de carpeta?</div><div class="rw"><button data-k="text">Texto</button><button data-k="draw">Lienzo</button><button data-k="title">Título</button>' + (FS && S.FSOK ? '<button data-k="img">Imagen</button>' : '') + '</div><div class="rw"><button class="no">Cancelar</button></div></div>';
+  m.innerHTML = '<div class="bx"><div>¿Qué tipo de carpeta?</div><div class="rw"><button data-k="text">Texto</button><button data-k="draw">Lienzo</button><button data-k="title">Título</button>' + (getFS() && S.FSOK ? '<button data-k="img">Imagen</button>' : '') + '</div><div class="rw"><button class="no">Cancelar</button></div></div>';
   document.body.append(m);
   m.onclick = e => {
     const b = e.target.closest('button');
