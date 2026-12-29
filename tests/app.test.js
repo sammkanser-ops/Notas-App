@@ -40,7 +40,7 @@ import {
 import { buildJournalEntry } from '../src/storage/journal.js';
 import { srvMinimapSvg } from '../src/matrix/matrix.js';
 import { hasPendingFabHold, initMenuEvents, menu, setFabOpen } from '../src/ui/menu.js';
-import { computeSqliteVerdict } from '../src/dev/bench.js';
+import { computeSqliteVerdict, evaluateUniBudgets, genUniMacroProject } from '../src/dev/bench.js';
 import {
   BLEED,
   MAX_TILES,
@@ -1400,5 +1400,64 @@ describe('built singlefile index.html', () => {
     expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 2200, killReloadStatus: 'PASS', saveFrameP95Ms: 16.5 }).needSqlite).toBe(true);
     expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 650, killReloadStatus: 'FAIL', saveFrameP95Ms: 16.5 }).needSqlite).toBe(true);
     expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 650, killReloadStatus: 'PASS', saveFrameP95Ms: 36 }).needSqlite).toBe(true);
+
+    // Fase A: Perfil «Universitario real» UI present in DEV and 100% absent in PROD
+    expect(devHtml).toContain('Macro Universitario Real');
+    expect(devHtml).toContain('CPU 4×');
+    expect(devHtml).toContain('CPU 6×');
+    const prodHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    expect(prodHtml).not.toContain('Macro Universitario Real');
+    expect(prodHtml).not.toContain('evaluateUniBudgets');
+  });
+
+  it('generates Fase A «Macro Universitario Real» (10S/400n/50 imgs + x5 variant) and evaluates low-end 150MB/400MB budgets', () => {
+    const uni10 = genUniMacroProject(10, 0x5531f45a, { skipImages: false });
+    expect(uni10.project.type).toBe('macro');
+    expect(uni10.project.maps.length).toBe(11); // General + 10 Servers
+    expect(uni10.summary.mapCount).toBe(10);
+    expect(uni10.summary.totalNodes).toBe(400);
+    expect(uni10.summary.totalCables).toBeGreaterThanOrEqual(400);
+    expect(uni10.summary.imgCount).toBe(50);
+    expect(Object.keys(uni10.imgsDict).length).toBe(50);
+    expect(uni10.summary.rawImgBytes).toBeGreaterThan(5 * 1024 * 1024);
+    expect(uni10.summary.totalStrokes).toBeGreaterThan(55000);
+    expect(uni10.summary.totalStrokes).toBeLessThan(85000);
+
+    // Per-map composition: 9 draw (300..2200 strokes, ~7 pts), 15 long text + 7 short text, 5 img, 4 title = 40
+    const m1 = uni10.project.maps[1];
+    expect(m1.folders.length).toBe(40);
+    const draws = m1.folders.filter(f => f.kind === 'draw');
+    expect(draws.length).toBe(9);
+    for (const d of draws) {
+      expect(d.strokes.length).toBeGreaterThanOrEqual(300);
+      expect(d.strokes.length).toBeLessThanOrEqual(2200);
+    }
+    expect(m1.folders.filter(f => f.kind === 'img').length).toBe(5);
+    expect(m1.folders.filter(f => f.kind === 'title').length).toBe(4);
+    expect(m1.folders.filter(f => f.kind === 'text').length).toBe(22);
+
+    // Mobile x5 variant
+    const uni5 = genUniMacroProject(5, 0x5531f45a, { skipImages: true });
+    expect(uni5.summary.mapCount).toBe(5);
+    expect(uni5.summary.totalNodes).toBe(200);
+
+    // Budget evaluator: JS Heap & JSON lower-bound fallback (Redmi A7 150 MB / PC 2016 400 MB)
+    const okB = evaluateUniBudgets({ heapUsedMB: 120, jsonMB: 10, openMacroMs: 900, editMainMs: 25, editRewrittenPct: 2, panP95Ms: 16 });
+    expect(okB.redmiA7Ok).toBe(true);
+    expect(okB.pc2016Ok).toBe(true);
+    expect(okB.memSource).toBe('JS Heap');
+
+    const midB = evaluateUniBudgets({ heapUsedMB: 220, jsonMB: 10, openMacroMs: 2500, editMainMs: 80, editRewrittenPct: 100, panP95Ms: 42 });
+    expect(midB.redmiA7Ok).toBe(false);
+    expect(midB.pc2016Ok).toBe(true);
+    expect(midB.openOk).toBe(false);
+    expect(midB.editMsOk).toBe(false);
+    expect(midB.editPctOk).toBe(false);
+    expect(midB.panZoomOk).toBe(false);
+
+    const fbB = evaluateUniBudgets({ heapUsedMB: null, jsonMB: 410, openMacroMs: 500, editMainMs: 10, editRewrittenPct: 1, panP95Ms: 16 });
+    expect(fbB.memSource).toBe('cota inferior JSON');
+    expect(fbB.redmiA7Ok).toBe(false);
+    expect(fbB.pc2016Ok).toBe(false);
   });
 });

@@ -15,6 +15,7 @@ function st() {
       knts: null,
       baseline: null,
       killReload: null,
+      uniProfile: null,
       frameLast: null,
       suite: {
         coldLoad200Ms: null,
@@ -54,6 +55,7 @@ export function devResetMetrics(keepBoot = true) {
   s.compactBytes = 0;
   s.knts = null;
   s.baseline = null;
+  s.uniProfile = null;
   s.frameLast = null;
   notify();
 }
@@ -95,6 +97,11 @@ export function devRecKillReload(info) {
   const s = st();
   s.killReload = info;
   s.suite.killReloadStatus = info && info.pass ? 'PASS' : 'FAIL';
+  notify();
+}
+
+export function devRecUniProfile(info) {
+  st().uniProfile = info;
   notify();
 }
 
@@ -206,6 +213,7 @@ export function devGetMetrics() {
     knts: s.knts,
     baseline: s.baseline,
     killReload: s.killReload,
+    uniProfile: s.uniProfile,
     frameLast: s.frameLast,
     suite: Object.assign({}, s.suite),
   };

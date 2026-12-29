@@ -8,7 +8,7 @@
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
 - **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd run build:dev` (genera `index-DEV-U.1.html` aislado sin tocar PROD), `npm.cmd test` (Vitest + jsdom).
-- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `Info Kai/contexto-actual.md`, `Info Kai/historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `Informacion dada por Giselle (Claude)/`, `Merit carpeta/`, `Info Kai/hoja-de-ruta-arquitectura.md` e `Info Kai/idea-mega-proyecto.md`.
+- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `contexto-actual.md`, `historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `1 Merit Carpeta/`, `3 Giselle Carpeta/`, `2 Kai Carpeta/hoja-de-ruta-arquitectura.md` y `2 Kai Carpeta/idea-mega-proyecto.md`.
 
 ---
 
@@ -17,8 +17,8 @@
 - **Roles:**
   - **Usuario:** diseño, ideas, pruebas en PC/tablet/teléfono y decisiones finales.
   - **Kai:** implementación en `src/` (Vite → `index.html`), builds, tests y Git.
-  - **Merit (coordinadora y auditora):** revisa código, reporta fallos/riesgos, convierte ideas en especificaciones y deja planes/avisos `.md` en `Merit carpeta/`.
-  - **Giselle (Claude — ayudante creativa e investigadora):** aporta ideas creativas, propuestas e investigación para futuros cambios en `Informacion dada por Giselle (Claude)/`.
+  - **Merit (coordinadora y auditora):** revisa código, reporta fallos/riesgos, convierte ideas en especificaciones y deja planes/avisos `.md` en `1 Merit Carpeta/`.
+  - **Giselle (Claude — ayudante creativa e investigadora):** aporta ideas creativas, propuestas e investigación para futuros cambios en `3 Giselle Carpeta/`.
 - **No programar hasta que se indique:** primero análisis/propuesta, esperar aprobación.
 - **Estilo:** respuestas breves, técnicas, sin relleno; firmar entradas de historial con `— Kai`.
 - **Entrega por versión:**
@@ -121,6 +121,9 @@
   - **FS (`src/storage/fs.js`):** reemplazado el string `json` completo en `S.lastF` (que retenía **73–86 MB** en RAM con 500 proyectos en PC/tablet) por huella compacta `hashStr()` (doble FNV-1a 32-bit + longitud, ~24 B por proyecto), bajando el consumo de `S.lastF` de MB a **KB**.
   - **Web (`src/storage/web.js`):** eliminado el `cloneObj(p)` (`JSON.parse(JSON.stringify)`) redundante en `saveProjectTx()` y `migrateV1IfNeeded()` (IndexedDB `put()` ya clona de forma nativa), atacando el pico de `1.87–2.53 s` medido en Firefox con 30k trazos.
   - **Benchmark (`src/dev/{bench,metrics}.js`):** `purgeAllDevData()` ahora espera flushes en vuelo y limpia `S.db`/`S.cur` antes de recargar; añadidos contadores monotónicos `journalTotal`/`compactTotal` y comparación por referencia de `lastCompact` para evitar que la ráfaga `80k` muestre `0.00 ms` tras saturar el buffer de 500 entradas; etiquetas de `S1` (`paso 200 proy.`) y `S2` (`última apertura N proy.`) aclaradas (`23/23` tests Vitest en verde). — Kai
+- **`Fase A` en `index-DEV-U.1.html` (Perfil «Universitario Real» y presupuestos gama baja, sin cambios en PROD `v1.5.2`):**
+  - Añadido generador calibrado `genUniMacroProject()` (`src/dev/bench.js`, 100 % *tree-shaken* en PROD) con variante completa **10 Servers × 40 nodos conectados (~440 cables, ~70k trazos repartidos en 90 lienzos de 300–2 200 trazos ~7 pts/trazo, 50 imágenes JPEG sintéticas ~120 KB c/u)** y variante ágil móvil **×5**.
+  - Añadido runner de 6 métricas (`runUniProfileScenario`) + selector de etiqueta (`1×`, `CPU 4×`, `CPU 6×`, `Dispositivo real`) en `#devP`: (1) apertura `openP()` a primer render, (2) 5 saltos entre mapas (`mxSwitchMap`), (3) edición de 1 palabra + guardado (`ms` + `%` reescrito), (4) `.knts` con imágenes (`empacar`/`desempacar`, overhead base64), (5) memoria (`JS Heap` o cota inferior JSON) con `[OK]`/`[ALERTA]` contra **150 MB (Redmi A7)** y **400 MB (PC 2016)**, y (6) pan/zoom con 40 nodos + 40 cables (`p95`, peor frame, `>33 ms`). `contexto-actual.md` e `historial-rendimiento.md` devueltos a la raíz (`24/24` tests Vitest en verde). — Kai
 
 ### Cómo correr `index-DEV-U.1.html` sin tocar datos reales ni publicar DEV
 

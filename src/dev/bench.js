@@ -5,9 +5,11 @@ import { APP_VER, DEF_PEN, DEF_TAG, IDB_NAME, IMG, K, ROOT, S, SYNC_CH, TH0, get
 import { aviso, copiarTexto } from '../core/dom.js';
 import { mkMacro, mkMap, mkMatrix, norm } from '../core/model.js';
 import { buildJournalEntry } from '../storage/journal.js';
-import { fname, fsAbruptStopForTest, fsAppendJournal, fsFlush, fsLoad, jname } from '../storage/fs.js';
+import { collectImgs, fname, fsAbruptStopForTest, fsAppendJournal, fsFlush, fsLoad, fsMk, fsWriteAtomic, jname } from '../storage/fs.js';
 import { devGetWebMemStats, save, saveStrokeOp, webAbruptStopForTest, webFlush, webLoad } from '../storage/web.js';
-import { empacar, encDb, mkProjPkg, verifyKntsBytes } from '../knts/codec.js';
+import { desempacar, empacar, encDb, mkProjPkg, verifyKntsBytes } from '../knts/codec.js';
+import { tf } from '../map/engine.js';
+import { mxSwitchMap } from '../matrix/matrix.js';
 import { menu, openP } from '../ui/menu.js';
 import {
   devGetMetrics,
@@ -15,11 +17,36 @@ import {
   devRecBaseline,
   devRecKillReload,
   devRecKnts,
+  devRecUniProfile,
   devResetMetrics,
   devUpdateSuite,
   startFrameMonitor,
   summarizeSamples,
 } from './metrics.js';
+
+export const LOW_END_BUDGETS = {
+  redmiA7RamMB: 150,
+  pc2016RamMB: 400,
+  openMacroMs: 2000,
+  smallEditBlockMs: 50,
+  smallEditPct: 5,
+  panZoomP95Ms: 33,
+};
+
+export function evaluateUniBudgets(u) {
+  const memMB = u && typeof u.heapUsedMB === 'number' ? u.heapUsedMB : ((u && u.jsonMB) || 0);
+  const memSource = u && typeof u.heapUsedMB === 'number' ? 'JS Heap' : 'cota inferior JSON';
+  return {
+    memMB,
+    memSource,
+    redmiA7Ok: memMB <= LOW_END_BUDGETS.redmiA7RamMB,
+    pc2016Ok: memMB <= LOW_END_BUDGETS.pc2016RamMB,
+    openOk: !u || u.openMacroMs <= LOW_END_BUDGETS.openMacroMs,
+    editMsOk: !u || u.editMainMs <= LOW_END_BUDGETS.smallEditBlockMs,
+    editPctOk: !u || u.editRewrittenPct < LOW_END_BUDGETS.smallEditPct,
+    panZoomOk: !u || u.panP95Ms <= LOW_END_BUDGETS.panZoomP95Ms,
+  };
+}
 
 export const SQLITE_THRESHOLDS = {
   compactMain30kMs: 50,
@@ -313,6 +340,341 @@ export function genHeavyMacroProject(totalStrokes = 25000, seed = 0x5531a9c0) {
     activeMapId: maps[1].id,
     matrix: { rows, cols, blocks, links: mLinks },
   });
+}
+
+// --- Fase A: Perfil «Universitario real» (calibrado en Algebra Lineal + Disonancia en Sb) ---
+function genUniStrokes(count, seed) {
+  const rnd = mulberry32(seed);
+  const strokes = new Array(count);
+  for (let i = 0; i < count; i++) {
+    // 5..9 pts/stroke (avg ~7.0, matching Algebra Lineal's 7.33 pts/stroke)
+    const ptsCount = 5 + Math.floor(rnd() * 5);
+    let x = 40 + rnd() * 2100;
+    let y = 40 + rnd() * 2900;
+    const p = new Array(ptsCount);
+    p[0] = [r1(x), r1(y)];
+    let ang = rnd() * Math.PI * 2;
+    for (let k = 1; k < ptsCount; k++) {
+      ang += (rnd() - 0.5) * 0.65;
+      const step = 4 + rnd() * 11;
+      x = Math.max(10, Math.min(2380, x + Math.cos(ang) * step));
+      y = Math.max(10, Math.min(3180, y + Math.sin(ang) * step));
+      p[k] = [r1(x), r1(y)];
+    }
+    const isHl = i % 19 === 0;
+    strokes[i] = isHl
+      ? { c: DEF_TAG[i % 6], w: 18, a: 0.4, m: 1, p }
+      : { c: DEF_PEN[i % DEF_PEN.length], w: 2 + (i % 4), p };
+  }
+  return strokes;
+}
+
+const UNI_DRAW_COUNTS = [320, 440, 560, 680, 780, 890, 1020, 1280, 2150]; // 9 canvases -> ~8120/map (~780-900 avg, 300-2200 range)
+
+function makeUniText(mapIdx, nodeIdx, targetLen, rnd) {
+  const chunks = [
+    `Apunte universitario ramo ${mapIdx + 1}, tema ${nodeIdx + 1}: definiciones, teoremas y demostraciones clave del semestre. `,
+    'Transformación lineal, matriz asociada, núcleo, imagen y cambio de base con ejemplos resueltos paso a paso. ',
+    'Resumen de lectura, hipótesis principal, notas de cátedra y preguntas para repasar antes de la evaluación parcial. ',
+    'Observación práctica de laboratorio: medir latencia, comparar resultados esperados y anotar posibles errores sistemáticos. ',
+  ];
+  let plain = '';
+  let k = 0;
+  while (plain.length < targetLen) {
+    plain += chunks[(mapIdx + nodeIdx + k + Math.floor(rnd() * 4)) % chunks.length];
+    if (k % 3 === 2) plain += '\n';
+    k++;
+  }
+  plain = plain.slice(0, targetLen).trim();
+  // Clean HTML with ~5% overhead matching Disonancia en Sb (+4.9%)
+  const paras = plain.split('\n').filter(Boolean);
+  const html = paras.map((ln, idx) => (idx === 0 ? `<b>${ln}</b>` : `<div>${ln}</div>`)).join('');
+  return { text: plain, html };
+}
+
+function makeSynthJpegPool(count, seed = 0x5531a11c) {
+  const out = [];
+  const hasCanvas = typeof document !== 'undefined' && document.createElement;
+  let c = null, ctx = null, imgData = null, sm = null, sctx = null;
+  if (hasCanvas) {
+    try {
+      c = document.createElement('canvas');
+      c.width = 640;
+      c.height = 480;
+      ctx = c.getContext('2d');
+      if (ctx && typeof ctx.createImageData === 'function') {
+        imgData = ctx.createImageData(640, 480);
+        // Seed high-entropy base noise once so JPEG stays ~110-135 KB (does not collapse to 1 KB)
+        const baseRnd = mulberry32(seed);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const n = (baseRnd() * 256) | 0;
+          d[i] = n;
+          d[i + 1] = ((n + ((baseRnd() * 96) | 0)) & 255);
+          d[i + 2] = ((n + ((baseRnd() * 192) | 0)) & 255);
+          d[i + 3] = 255;
+        }
+        sm = document.createElement('canvas');
+        sm.width = 160;
+        sm.height = 120;
+        sctx = sm.getContext('2d');
+      }
+    } catch (_) {
+      ctx = null;
+    }
+  }
+
+  for (let i = 0; i < count; i++) {
+    const fileName = `uni_img_${String(i + 1).padStart(2, '0')}.jpg`;
+    if (ctx && imgData) {
+      // Perturb a deterministic slice per image so every JPEG is unique and realistic (~110-135 KB)
+      const d = imgData.data;
+      const r = mulberry32(seed + (i + 1) * 7919);
+      const bandStart = (i % 16) * 30 * 640 * 4;
+      const bandEnd = Math.min(d.length, bandStart + 30 * 640 * 4);
+      for (let p = bandStart; p < bandEnd; p += 4) {
+        d[p] = (r() * 256) | 0;
+        d[p + 1] = (r() * 256) | 0;
+        d[p + 2] = (r() * 256) | 0;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      ctx.fillStyle = DEF_TAG[i % DEF_TAG.length];
+      ctx.fillRect(16, 16, 180, 36);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.fillText(`IMG #${i + 1}`, 28, 41);
+      const dataUrl = c.toDataURL('image/jpeg', 0.84);
+      const b64 = dataUrl.split(',')[1] || '';
+      const rawBytes = Math.floor(b64.length * 0.75);
+      let th = '';
+      if (sctx) {
+        sctx.drawImage(c, 0, 0, 160, 120);
+        th = sm.toDataURL('image/jpeg', 0.65);
+      }
+      out.push({ fileName, b64, rawBytes, th });
+    } else {
+      // Deterministic ~120 KB binary fallback for non-canvas environments (e.g. jsdom unit tests)
+      const rawBytes = 120 * 1024;
+      const r = mulberry32(seed + (i + 1) * 313);
+      const bytes = new Uint8Array(rawBytes);
+      bytes[0] = 0xff; bytes[1] = 0xd8; bytes[2] = 0xff; bytes[3] = 0xe0;
+      for (let k = 4; k < rawBytes - 2; k++) bytes[k] = (r() * 256) | 0;
+      bytes[rawBytes - 2] = 0xff; bytes[rawBytes - 1] = 0xd9;
+      let bin = '';
+      for (let off = 0; off < bytes.length; off += 8192) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(off, off + 8192));
+      }
+      const b64 = typeof btoa === 'function' ? btoa(bin) : Buffer.from(bytes).toString('base64');
+      out.push({ fileName, b64, rawBytes, th: '' });
+    }
+  }
+  return out;
+}
+
+export function genUniMacroProject(mapCount = 10, seed = 0x5531f45a, opts = {}) {
+  const rnd = mulberry32(seed);
+  const srvCount = Math.max(1, Math.min(16, mapCount | 0));
+  const synthImgs = opts.skipImages ? [] : makeSynthJpegPool(srvCount * 5, seed + 17);
+  const base = mkMacro();
+  const rows = [];
+  const cols = [];
+  const rowCnt = Math.max(3, Math.ceil(srvCount / 4) + 1);
+  for (let r = 0; r < rowCnt; r++) rows.push({ id: 'ur_' + r, name: String(r + 1) });
+  for (let c = 0; c < 5; c++) cols.push({ id: 'uc_' + c, name: 'Área ' + (c + 1) });
+
+  const maps = [mkMap('General', true)];
+  const blocks = [];
+  const imgsDict = {};
+  let totalNodes = 0, totalCables = 0, totalStrokes = 0, totalRawImgBytes = 0;
+
+  for (let s = 0; s < srvCount; s++) {
+    const mp = mkMap(`Ramo ${s + 1}`, false);
+    const folders = [];
+    const links = [];
+
+    // 40 nodes per map: 9 draw, 15 text (1000-2200 chars), 5 img (~120 KB), 11 title/short text (4 title + 7 short text)
+    let nIdx = 0;
+    const place = idx => ({
+      x: 72 + (idx % 8) * 288,
+      y: 72 + Math.floor(idx / 8) * 216,
+    });
+
+    // 4 title nodes
+    for (let t = 0; t < 4; t++) {
+      const pos = place(nIdx++);
+      folders.push({
+        id: `u${s}_ti${t}`,
+        kind: 'title',
+        name: `Unidad ${s + 1}.${t + 1}`,
+        color: DEF_TAG[(s + t) % DEF_TAG.length],
+        text: '',
+        strokes: [],
+        w: 216,
+        h: 64,
+        x: pos.x,
+        y: pos.y,
+        ins: 2,
+        outs: 2,
+        sheet: 'closed',
+      });
+    }
+
+    // 9 draw canvases (300..2200 strokes, avg ~780-900, ~7 pts/stroke)
+    for (let d = 0; d < 9; d++) {
+      const pos = place(nIdx++);
+      const baseCnt = UNI_DRAW_COUNTS[d % UNI_DRAW_COUNTS.length];
+      // Slight deterministic variance while staying strictly within [300, 2200] and ~780 avg across 10 maps
+      const scaledCnt = Math.max(300, Math.min(2200, Math.round(baseCnt * (0.82 + rnd() * 0.14))));
+      const strokes = genUniStrokes(scaledCnt, seed + s * 1009 + d * 97);
+      totalStrokes += strokes.length;
+      folders.push({
+        id: `u${s}_dr${d}`,
+        kind: 'draw',
+        name: `Pizarra ${s + 1}.${d + 1}`,
+        color: '#3ddc97',
+        text: '',
+        strokes,
+        pw: 2400,
+        ph: 3200,
+        pv: 2,
+        x: pos.x,
+        y: pos.y,
+        ins: 2,
+        outs: 2,
+        sheet: 'closed',
+      });
+    }
+
+    // 15 text nodes (1000..2200 chars + clean HTML ~+5%)
+    for (let tx = 0; tx < 15; tx++) {
+      const pos = place(nIdx++);
+      const len = 1000 + Math.floor(rnd() * 1200);
+      const { text, html } = makeUniText(s, tx, len, rnd);
+      folders.push({
+        id: `u${s}_tx${tx}`,
+        kind: 'text',
+        name: `Apunte ${s + 1}.${tx + 1}`,
+        color: '#a46bc2',
+        text,
+        html,
+        strokes: [],
+        x: pos.x,
+        y: pos.y,
+        ins: 2,
+        outs: 2,
+        sheet: 'closed',
+      });
+    }
+
+    // 5 image nodes (~120 KB JPEG each)
+    for (let im = 0; im < 5; im++) {
+      const pos = place(nIdx++);
+      const imgRec = synthImgs[s * 5 + im];
+      const imgName = imgRec ? imgRec.fileName : `uni_img_${s}_${im}.jpg`;
+      if (imgRec) {
+        imgsDict[imgName] = imgRec.b64;
+        totalRawImgBytes += imgRec.rawBytes;
+      }
+      folders.push({
+        id: `u${s}_im${im}`,
+        kind: 'img',
+        name: `Lámina ${s + 1}.${im + 1}`,
+        color: '#3b82f6',
+        text: '',
+        strokes: [],
+        img: imgName,
+        th: imgRec ? imgRec.th : '',
+        w: 216,
+        h: 168,
+        x: pos.x,
+        y: pos.y,
+        ins: 2,
+        outs: 2,
+        sheet: 'closed',
+      });
+    }
+
+    // 7 short text nodes (completes 11 title/short text -> 40 nodes/map)
+    for (let st = 0; st < 7; st++) {
+      const pos = place(nIdx++);
+      const { text, html } = makeUniText(s, 20 + st, 180 + Math.floor(rnd() * 160), rnd);
+      folders.push({
+        id: `u${s}_sh${st}`,
+        kind: 'text',
+        name: `Nota breve ${s + 1}.${st + 1}`,
+        color: '#ffa200',
+        text,
+        html,
+        strokes: [],
+        x: pos.x,
+        y: pos.y,
+        ins: 2,
+        outs: 2,
+        sheet: 'closed',
+      });
+    }
+
+    // Connect all 40 nodes in a chain (39 links) + 5 cross-links = 44 cables per map (>= 40)
+    for (let k = 1; k < folders.length; k++) {
+      links.push({ from: folders[k - 1].id, fo: 0, to: folders[k].id, ti: 0 });
+    }
+    for (let c = 0; c < 5; c++) {
+      const a = c * 7;
+      const b = Math.min(folders.length - 1, a + 4);
+      links.push({ from: folders[a].id, fo: 1, to: folders[b].id, ti: 1 });
+    }
+
+    mp.folders = folders;
+    mp.links = links;
+    mp.groups = [
+      { id: `u${s}_g0`, name: 'Bloque Teoría', ci: s % 6, x: 48, y: 48, w: 1128, h: 456 },
+      { id: `u${s}_g1`, name: 'Bloque Práctica', ci: (s + 2) % 6, x: 1200, y: 48, w: 1128, h: 456 },
+    ];
+    maps.push(mp);
+    totalNodes += folders.length;
+    totalCables += links.length;
+
+    blocks.push({
+      id: 'ublk_srv_' + s,
+      kind: 'server',
+      r: rows[Math.floor(s / 4)].id,
+      c: cols[s % 4].id,
+      slot: 0,
+      text: `Ramo ${s + 1}`,
+      color: DEF_TAG[s % DEF_TAG.length],
+      inCols: 2,
+      outCols: 2,
+      mapId: mp.id,
+    });
+  }
+
+  const mLinks = [];
+  for (let s = 0; s < srvCount - 1; s++) {
+    mLinks.push({ from: 'ublk_srv_' + s, fp: 0, to: 'ublk_srv_' + (s + 1), tp: 0 });
+  }
+
+  const project = Object.assign(base, {
+    id: 'bench_uni_' + srvCount,
+    type: 'macro',
+    name: `Macro Universitario Real (${srvCount}S · ${totalNodes}n · ~${Math.round(totalStrokes / 1000)}k tr · ${srvCount * 5} imgs)`,
+    tagId: '',
+    maps,
+    activeMapId: maps[1].id,
+    matrix: { rows, cols, blocks, links: mLinks },
+  });
+
+  return {
+    project,
+    imgsDict,
+    summary: {
+      mapCount: srvCount,
+      totalNodes,
+      totalCables,
+      totalStrokes,
+      imgCount: srvCount * 5,
+      rawImgBytes: totalRawImgBytes,
+    },
+  };
 }
 
 function strokeHash(strokes) {
@@ -623,6 +985,168 @@ async function runHeavyMacroScenario() {
   openP(mac);
 }
 
+async function runUniProfileScenario(mapCount = 10, throttleLabel = '1× (normal)', statusCb = null) {
+  const step = txt => { if (statusCb) statusCb(txt); };
+  const fs = getFS();
+
+  step(`Generando Macro Universitario (${mapCount} Servers · ${mapCount * 40} nodos · ${mapCount * 5} imgs)…`);
+  await nextFrame();
+  const gen = genUniMacroProject(mapCount, 0x5531f45a + mapCount * 13);
+  const mac = norm({ tags: S.db.tags, projects: [gen.project] }).projects[0];
+
+  // Write synthetic JPEGs to real FS directory when native so collectImgs() measures real disk + base64
+  if (fs && S.FSOK) {
+    step(`Escribiendo ${gen.summary.imgCount} imágenes sintéticas (~${(gen.summary.rawImgBytes / 1048576).toFixed(1)} MB) en ${ROOT}/${IMG}/…`);
+    await nextFrame();
+    await fsMk(ROOT + '/' + IMG, S.DIR);
+    for (const [nm, b64] of Object.entries(gen.imgsDict)) {
+      await fsWriteAtomic(ROOT + '/' + IMG + '/' + nm, b64, S.DIR, '');
+    }
+  }
+
+  const idx = S.db.projects.findIndex(p => p.id === mac.id);
+  if (idx >= 0) S.db.projects[idx] = mac;
+  else S.db.projects.unshift(mac);
+
+  S.wbMetaDirty = true;
+  save(mac.id);
+  if (fs && S.FSOK) await fsFlush(true);
+  else await webFlush(false);
+
+  // Metric 1: Cold open Macro -> first render of active map
+  menu();
+  await nextFrame();
+  step('Métrica 1/6: Apertura en frío del Macro…');
+  await nextFrame();
+  const tOpen0 = performance.now();
+  openP(mac);
+  await nextFrame();
+  await nextFrame();
+  const openMacroMs = performance.now() - tOpen0;
+
+  // Metric 2: Map switch (5 jumps across Servers)
+  step('Métrica 2/6: Cambio de mapa (×5 saltos entre Servers)…');
+  await nextFrame();
+  const srvMaps = mac.maps.filter(m => !m.base);
+  const jumpSamples = [];
+  for (let j = 0; j < 5; j++) {
+    const targetMp = srvMaps[(j + 1) % srvMaps.length];
+    const tj0 = performance.now();
+    mxSwitchMap(targetMp.id);
+    await nextFrame();
+    jumpSamples.push(performance.now() - tj0);
+  }
+  const jumpStats = summarizeSamples(jumpSamples);
+
+  // Metric 3: Small edit (1 word in 1 text node) + save
+  step('Métrica 3/6: Edición pequeña (1 palabra) + guardado…');
+  await nextFrame();
+  const activeMp = mac.maps.find(m => m.id === mac.activeMapId) || srvMaps[0];
+  const txtNode = (activeMp && activeMp.folders || []).find(f => f && f.kind === 'text');
+  const macroJsonBytes = JSON.stringify(mac).length;
+  if (txtNode) {
+    txtNode.text = (txtNode.text || '') + ' editado';
+    txtNode.html = (txtNode.html || '') + '<div>editado</div>';
+  }
+  const mPreEdit = devGetMetrics();
+  const prevC = mPreEdit.lastCompact;
+  const prevCnt = mPreEdit.compactCount;
+  const tEdit0 = performance.now();
+  save(mac.id);
+  if (fs && S.FSOK) await fsFlush(false);
+  else await webFlush(false);
+  const editWallMs = performance.now() - tEdit0;
+  const mPostEdit = devGetMetrics();
+  const editC = (mPostEdit.compactCount > prevCnt || mPostEdit.lastCompact !== prevC) ? mPostEdit.lastCompact : null;
+  const editMainMs = editC ? editC.mainMs : editWallMs;
+  const editIoMs = editC ? editC.ioMs : 0;
+  const editBytes = editC && editC.bytes ? editC.bytes : macroJsonBytes;
+  const editRewrittenPct = macroJsonBytes > 0 ? (editBytes / macroJsonBytes) * 100 : 100;
+
+  // Metric 4: Export / import .knts with all images (~6 MB raw)
+  step('Métrica 4/6: Exportar / importar .knts con imágenes…');
+  await nextFrame();
+  let imgsForPkg = gen.imgsDict;
+  let imgSourceNote = 'diccionario sintético en RAM (Web)';
+  if (fs && S.FSOK) {
+    const col = await collectImgs({ projects: [mac] }, { maxCount: 150, maxTotal: 45e6 });
+    imgsForPkg = col.imgs;
+    imgSourceNote = 'disco real (collectImgs FS)';
+  }
+  let b64ImgBytes = 0;
+  for (const v of Object.values(imgsForPkg)) b64ImgBytes += v.length;
+  const rawImgBytes = Math.round(b64ImgBytes * 0.75);
+  const pkg = mkProjPkg(mac, imgsForPkg);
+  const tPack0 = performance.now();
+  const kntsBytesArr = await empacar(pkg);
+  const kntsPackMs = performance.now() - tPack0;
+  const kntsBytes = kntsBytesArr.byteLength;
+  const tUnp0 = performance.now();
+  await desempacar(
+    { size: kntsBytes, arrayBuffer: async () => kntsBytesArr.buffer.slice(kntsBytesArr.byteOffset, kntsBytesArr.byteOffset + kntsBytes) },
+    65 * 1024 * 1024,
+    { silent: true },
+  );
+  const kntsUnpackMs = performance.now() - tUnp0;
+
+  // Metric 5: Memory (JS Heap + JSON lower bound) & low-end budgets
+  step('Métrica 5/6: Presupuesto de memoria (150 MB Redmi A7 / 400 MB PC 2016)…');
+  await nextFrame();
+  const memSnap = await getMemorySnapshot();
+  const jsonMB = macroJsonBytes / 1048576;
+
+  // Metric 6: Pan/zoom frames with 40 nodes + 40 cables visible
+  step('Métrica 6/6: Pan/zoom con 40 nodos + 40 cables visibles…');
+  await nextFrame();
+  const tx0 = S.tx, ty0 = S.ty, z0 = S.z;
+  const stopPan = startFrameMonitor();
+  await nextFrame();
+  for (let stepIdx = 0; stepIdx < 48; stepIdx++) {
+    const t = stepIdx / 47;
+    const ang = t * Math.PI * 2;
+    S.z = 0.65 + 0.55 * (0.5 + 0.5 * Math.sin(t * Math.PI * 3));
+    S.tx = -320 + Math.cos(ang) * 260;
+    S.ty = -220 + Math.sin(ang) * 180;
+    tf(true);
+    await nextFrame();
+  }
+  const panRes = stopPan(`Pan/zoom Macro Uni (${mapCount}S)`);
+  S.tx = tx0; S.ty = ty0; S.z = z0;
+  tf(true);
+
+  const info = {
+    variant: mapCount === 10 ? 'Macro Universitario Real (10S)' : `Macro Universitario ×${mapCount}`,
+    throttleLabel,
+    mapCount: gen.summary.mapCount,
+    totalNodes: gen.summary.totalNodes,
+    totalCables: gen.summary.totalCables,
+    totalStrokes: gen.summary.totalStrokes,
+    imgCount: Object.keys(imgsForPkg).length,
+    imgSourceNote,
+    openMacroMs,
+    switchAvgMs: jumpStats.avg,
+    switchMaxMs: jumpStats.max,
+    editMainMs,
+    editIoMs,
+    editBytes,
+    macroJsonBytes,
+    editRewrittenPct,
+    kntsPackMs,
+    kntsUnpackMs,
+    kntsBytes,
+    rawImgBytes,
+    b64ImgBytes,
+    heapUsedMB: memSnap.heapUsedMB,
+    jsonMB,
+    panP95Ms: panRes.p95,
+    panMaxMs: panRes.max,
+    panOver33: panRes.over33,
+    panFrames: panRes.frames,
+  };
+  devRecUniProfile(info);
+  return info;
+}
+
 async function runKntsBench() {
   const target = S.cur;
   const pkg = target
@@ -917,6 +1441,32 @@ async function buildReportText() {
     `S.lastF (${mem.lastFCount} hashes en RAM): ${fmt(mem.lastFMB, 3)} MB | wbJnlMem (${mem.wbJnlCount} ops): ${fmt(mem.wbJnlMB, 3)} MB`,
     `JS Heap: ${mem.heapUsedMB !== null ? fmt(mem.heapUsedMB, 1) + ' / ' + fmt(mem.heapTotalMB, 1) + ' MB' : 'N/D'} | Storage Quota: ${mem.quotaUsedMB !== null ? fmt(mem.quotaUsedMB, 1) + ' / ' + fmt(mem.quotaMaxMB, 0) + ' MB' : 'N/D'}`,
   );
+
+  if (m.uniProfile) {
+    const u = m.uniProfile;
+    const b = evaluateUniBudgets(u);
+    const tag = ok => (ok ? '[OK]' : '[ALERTA]');
+    const kntsMB = u.kntsBytes / 1048576;
+    const rawImgMB = u.rawImgBytes / 1048576;
+    const b64OverMB = (u.b64ImgBytes - u.rawImgBytes) / 1048576;
+    const imgPct = u.kntsBytes > 0 ? (u.rawImgBytes / u.kntsBytes) * 100 : 0;
+    const nextRecs = [];
+    if (!b.panZoomOk) nextRecs.push('Fase B (índices en memoria)');
+    if (imgPct >= 60 || u.kntsPackMs > 1500) nextRecs.push('Fase E (.knts binario/ZIP sin base64)');
+    if (!b.openOk || !b.editMsOk || !b.editPctOk || !b.redmiA7Ok) nextRecs.push('Fase D (partes + carga perezosa + LRU)');
+    lines.push(
+      '',
+      `--- 8. FASE A — ${u.variant.toUpperCase()} [${u.throttleLabel}] ---`,
+      `Estructura: ${u.mapCount} Servers | ${u.totalNodes} nodos | ${u.totalCables} cables | ${u.totalStrokes} trazos | ${u.imgCount} imgs (${u.imgSourceNote})`,
+      `1) Apertura Macro en frío (<= 2000 ms):  ${fmt(u.openMacroMs, 1)} ms ${tag(b.openOk)}`,
+      `2) Cambio de mapa (×5 saltos):           prom ${fmt(u.switchAvgMs, 1)} ms | peor ${fmt(u.switchMaxMs, 1)} ms`,
+      `3) Edición 1 palabra + guardado:         hilo princ. ${fmt(u.editMainMs, 2)} ms ${tag(b.editMsOk)} (I/O ${fmt(u.editIoMs, 1)} ms) | reescrito ${fmt(u.editBytes / 1048576, 2)} MB (${fmt(u.editRewrittenPct, 1)}% del Macro ${tag(b.editPctOk)})`,
+      `4) .knts con imgs:                       empacar ${fmt(u.kntsPackMs, 1)} ms | desempacar ${fmt(u.kntsUnpackMs, 1)} ms | .knts ${fmt(kntsMB, 2)} MB vs imgs ${fmt(rawImgMB, 2)} MB (${fmt(imgPct, 0)}% · overhead base64 +${fmt(b64OverMB, 2)} MB)`,
+      `5) Memoria (${b.memSource}):             ${fmt(b.memMB, 1)} MB (JSON Macro: ${fmt(u.jsonMB, 2)} MB) | Redmi A7 (<=150 MB): ${tag(b.redmiA7Ok)} | PC 2016 (<=400 MB): ${tag(b.pc2016Ok)}`,
+      `6) Pan/zoom 40 nodos + 40 cables:        p95 ${fmt(u.panP95Ms, 1)} ms ${tag(b.panZoomOk)} | peor ${fmt(u.panMaxMs, 1)} ms | >33 ms: ${u.panOver33}/${u.panFrames} frames`,
+      `>>> Prioridades sugeridas por §6:        ${nextRecs.length ? nextRecs.join(' + ') : 'Todo dentro de presupuesto'}`,
+    );
+  }
   return lines.join('\n');
 }
 
@@ -957,6 +1507,10 @@ export function initDevBench() {
     '<div class="dv-warn">Aislado en <code>' + ROOT + '</code> / <code>' + IDB_NAME + '</code> / <code>' + K + '</code>. Tus datos reales de producción no se tocan.</div>',
     '<div class="dv-verd" id="dvVerd">Veredicto: pendiente de ejecutar Suite</div>',
     '<div class="dv-sec"><b>Decisión Fase 2 (1 clic — evalúa los 4 umbrales B.4)</b><div class="dv-row"><button type="button" class="pri" data-dv="suite">▶ Ejecutar Suite Decisión SQLite</button><button type="button" data-dv="kill">⚡ Kill & Reload</button><button type="button" data-dv="knts">📦 Medir .knts</button></div></div>',
+    '<div class="dv-sec"><b>Fase A — Perfil «Universitario Real» (Gama baja)</b>' +
+      '<div class="dv-row" style="align-items:center"><span style="font-size:11.5px;color:#a1a1aa">Etiqueta corrida:</span><select id="dvThr" style="background:#18181b;color:#f4f4f5;border:1px solid #52525b;border-radius:6px;padding:4px 7px;font-size:11.5px"><option value="1× (normal)">1× (normal)</option><option value="CPU 4× (DevTools)">CPU 4× (DevTools)</option><option value="CPU 6× (DevTools)">CPU 6× (DevTools)</option><option value="Dispositivo real">Dispositivo real</option></select></div>' +
+      '<div class="dv-row"><button type="button" class="pri" data-dv="uni10">🎓 Macro Universitario Real (10S · ~70k · 50 imgs)</button><button type="button" data-dv="uni5">📱 Macro Universitario ×5 (ágil móvil)</button></div>' +
+    '</div>',
     '<div class="dv-sec"><b>Generadores deterministas</b>' +
       '<div class="dv-row"><button type="button" data-dv="cat50">Catálogo 50</button><button type="button" data-dv="cat200">Catálogo 200</button><button type="button" data-dv="cat500">Catálogo 500</button></div>' +
       '<div class="dv-row"><button type="button" data-dv="cv10">Lienzo 10k</button><button type="button" data-dv="cv30">Lienzo 30k (Antes vs T.4)</button><button type="button" data-dv="cv80">Lienzo 80k</button></div>' +
@@ -1041,6 +1595,13 @@ export function initDevBench() {
     else if (act === 'cv30') await runTask('Lienzo 30k (Antes vs T.4)', () => runCanvasScenario(30000, true));
     else if (act === 'cv80') await runTask('Lienzo 80k (Antes vs T.4)', () => runCanvasScenario(80000, false));
     else if (act === 'macro') await runTask('Macroproyecto pesado (25k trazos)', () => runHeavyMacroScenario());
+    else if (act === 'uni10') {
+      const thr = (panel.querySelector('#dvThr') && panel.querySelector('#dvThr').value) || '1× (normal)';
+      await runTask(`Perfil Universitario Real 10S [${thr}]`, () => runUniProfileScenario(10, thr, t => { statusEl.textContent = t; }));
+    } else if (act === 'uni5') {
+      const thr = (panel.querySelector('#dvThr') && panel.querySelector('#dvThr').value) || '1× (normal)';
+      await runTask(`Perfil Universitario ×5 [${thr}]`, () => runUniProfileScenario(5, thr, t => { statusEl.textContent = t; }));
+    }
     else if (act === 'cold') await runTask('Recarga en frío', () => measureColdReload());
     else if (act === 'kill') await runTask('Kill & Reload (cierre abrupto)', () => runKillAndReloadTest());
     else if (act === 'knts') await runTask('Empacar + verificar .knts', () => runKntsBench());
