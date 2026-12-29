@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import zlib from 'node:zlib';
 import { JSDOM } from 'jsdom';
 
 import {
@@ -26,6 +27,7 @@ import {
   aMd,
   aMdAsync,
   b64ToU8,
+  crc32Hex,
   desempacar,
   empacar,
   exportarProyecto,
@@ -34,6 +36,20 @@ import {
   mkProjPkg,
   u8ToB64,
 } from '../src/knts/codec.js';
+import {
+  ZIP_FLAG_ENCRYPTED,
+  ZIP_FLAG_UTF8,
+  ZIP_IMG_NAME_RE,
+  ZIP_METHOD_DEFLATE,
+  ZIP_METHOD_STORE,
+  ZIP_SIG_CDH,
+  ZIP_SIG_LFH,
+  crc32Num,
+  isZipBytes,
+  readZip,
+  validateZipEntryName,
+  writeZip,
+} from '../src/knts/zip.js';
 import {
   ensureDrawLoaded,
   ensureMapLoaded,
@@ -2163,5 +2179,185 @@ describe('built singlefile index.html', () => {
     expect(cleanB.memMB).toBe(8.4);
     expect(cleanB.redmiA7Ok).toBe(true);
     expect(cleanB.pc2016Ok).toBe(true);
+  });
+});
+
+describe('Fase E.1 — src/knts/zip.js (standard ZIP, CRC-32, anti zip-bomb & path traversal)', () => {
+  it('computes standard IEEE CRC-32 via shared crc32Num and avoids duplication in codec.js', () => {
+    const vec = new TextEncoder().encode('123456789');
+    expect(crc32Num(vec)).toBe(0xcbf43926);
+    expect(crc32Hex(vec)).toBe('cbf43926');
+    const codecSrc = fs.readFileSync(path.join(root, 'src/knts/codec.js'), 'utf8');
+    expect(codecSrc).not.toContain('0xedb88320');
+  });
+
+  it('round-trips standard ZIP (with and without images), sets UTF-8 flags, uses STORE for images & DEFLATE for data.json, and interoperates with Node zlib', async () => {
+    const bigData = JSON.stringify({
+      formato: 'knts',
+      version: 3,
+      tipo: 'proyecto',
+      proyecto: { id: 'z1', name: 'Algebra Lineal', notes: 'Transformacion lineal '.repeat(600) },
+    });
+    const manifest = JSON.stringify({ formato: 'knts', version: 3, tipo: 'proyecto', hashAlg: 'sha256' });
+
+    // 1. Without images (strictKnts: true)
+    const noImgZip = await writeZip([
+      { name: 'manifest.json', data: manifest, compress: false },
+      { name: 'data.json', data: bigData, compress: true },
+    ], { strictKnts: true });
+    expect(isZipBytes(noImgZip)).toBe(true);
+    expect(noImgZip.byteLength).toBeLessThan(bigData.length);
+    const noImgMap = await readZip(noImgZip, { strictKnts: true });
+    expect(new TextDecoder().decode(noImgMap.get('manifest.json'))).toBe(manifest);
+    expect(new TextDecoder().decode(noImgMap.get('data.json'))).toBe(bigData);
+
+    // 2. With images (.jpg, .jpeg, .png, .webp) stored uncompressed (STORE) + streaming onEntry callback
+    const imgJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 0xff, 0xd9]);
+    const imgJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 9, 8, 7, 6, 0xff, 0xd9]);
+    const imgPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 10, 20]);
+    const imgWebp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50]);
+
+    const withImgsZip = await writeZip([
+      { name: 'manifest.json', data: manifest, compress: false },
+      { name: 'data.json', data: bigData, compress: true },
+      { name: 'imagenes/foto_1.jpg', data: imgJpg, compress: false },
+      { name: 'imagenes/foto-2.jpeg', data: imgJpeg, compress: false },
+      { name: 'imagenes/captura_3.png', data: imgPng, compress: false },
+      { name: 'imagenes/lamina_4.webp', data: imgWebp, compress: false },
+    ], { strictKnts: true });
+
+    // Verify standard LFH/CDH headers: UTF-8 bit (0x0800), DEFLATE on data.json, STORE on images, Node zlib interop
+    const dv = new DataView(withImgsZip.buffer, withImgsZip.byteOffset, withImgsZip.byteLength);
+    let off = 0;
+    const seenMethods = new Map();
+    while (dv.getUint32(off, true) === ZIP_SIG_LFH) {
+      const flags = dv.getUint16(off + 6, true);
+      const method = dv.getUint16(off + 8, true);
+      const compSize = dv.getUint32(off + 18, true);
+      const nameLen = dv.getUint16(off + 26, true);
+      const extraLen = dv.getUint16(off + 28, true);
+      const nm = new TextDecoder().decode(withImgsZip.subarray(off + 30, off + 30 + nameLen));
+      expect(flags & ZIP_FLAG_UTF8).toBe(ZIP_FLAG_UTF8);
+      seenMethods.set(nm, method);
+      const payload = withImgsZip.subarray(off + 30 + nameLen + extraLen, off + 30 + nameLen + extraLen + compSize);
+      if (nm === 'data.json') {
+        expect(method).toBe(ZIP_METHOD_DEFLATE);
+        expect(zlib.inflateRawSync(payload).toString('utf8')).toBe(bigData);
+      }
+      if (nm.startsWith('imagenes/')) expect(method).toBe(ZIP_METHOD_STORE);
+      off += 30 + nameLen + extraLen + compSize;
+    }
+    expect(dv.getUint32(off, true)).toBe(ZIP_SIG_CDH);
+    // Check UTF-8 flag in Central Directory too
+    expect(dv.getUint16(off + 8, true) & ZIP_FLAG_UTF8).toBe(ZIP_FLAG_UTF8);
+    expect(seenMethods.size).toBe(6);
+
+    const streamed = new Map();
+    await readZip(withImgsZip, {
+      strictKnts: true,
+      onEntry: (name, bytes) => { streamed.set(name, bytes); },
+    });
+    expect(streamed.get('imagenes/foto_1.jpg')).toEqual(imgJpg);
+    expect(streamed.get('imagenes/foto-2.jpeg')).toEqual(imgJpeg);
+    expect(streamed.get('imagenes/captura_3.png')).toEqual(imgPng);
+    expect(streamed.get('imagenes/lamina_4.webp')).toEqual(imgWebp);
+    expect(new TextDecoder().decode(streamed.get('data.json'))).toBe(bigData);
+  });
+
+  it('rejects 1-bit corruption in both STORE and DEFLATE entries', async () => {
+    const img = new Uint8Array(64);
+    for (let i = 0; i < img.length; i++) img[i] = i * 3;
+    const text = 'Linea repetida para compresion deflate-raw '.repeat(120);
+    const zBytes = await writeZip([
+      { name: 'manifest.json', data: '{"v":3}', compress: false },
+      { name: 'data.json', data: text, compress: true },
+      { name: 'imagenes/ok_1.jpg', data: img, compress: false },
+    ], { strictKnts: true });
+
+    // Flip 1 bit inside the STORE image payload
+    const dv = new DataView(zBytes.buffer, zBytes.byteOffset, zBytes.byteLength);
+    let off = 0;
+    let dataPayloadPos = -1;
+    let imgPayloadPos = -1;
+    while (dv.getUint32(off, true) === ZIP_SIG_LFH) {
+      const compSize = dv.getUint32(off + 18, true);
+      const nameLen = dv.getUint16(off + 26, true);
+      const extraLen = dv.getUint16(off + 28, true);
+      const nm = new TextDecoder().decode(zBytes.subarray(off + 30, off + 30 + nameLen));
+      const pStart = off + 30 + nameLen + extraLen;
+      if (nm === 'data.json') dataPayloadPos = pStart + Math.floor(compSize / 2);
+      if (nm === 'imagenes/ok_1.jpg') imgPayloadPos = pStart + 10;
+      off = pStart + compSize;
+    }
+
+    const corruptImg = zBytes.slice();
+    corruptImg[imgPayloadPos] ^= 0x01;
+    await expect(readZip(corruptImg, { strictKnts: true })).rejects.toThrow(/CRC-32|corrupt/i);
+
+    const corruptDeflate = zBytes.slice();
+    corruptDeflate[dataPayloadPos] ^= 0x01;
+    await expect(readZip(corruptDeflate, { strictKnts: true })).rejects.toThrow();
+  });
+
+  it('blocks path traversal, invalid imagenes/* names, encrypted flags, unsupported methods, and zip-bombs (honest & forged header)', async () => {
+    expect(ZIP_IMG_NAME_RE.test('foto_01.jpg')).toBe(true);
+    expect(ZIP_IMG_NAME_RE.test('foto-02.JPEG')).toBe(true);
+    expect(ZIP_IMG_NAME_RE.test('pic_03.png')).toBe(true);
+    expect(ZIP_IMG_NAME_RE.test('pic_04.webp')).toBe(true);
+    expect(ZIP_IMG_NAME_RE.test('a.b.jpg')).toBe(false);
+    expect(ZIP_IMG_NAME_RE.test('bad.exe')).toBe(false);
+
+    const badNames = [
+      '../escape.json',
+      'imagenes/../escape.jpg',
+      'imagenes/sub/foto.jpg',
+      'imagenes/a.b.jpg',
+      'imagenes/script.exe',
+      'imagenes\\foto.jpg',
+      '/etc/passwd',
+      'bad\0name.json',
+      'otro.json',
+    ];
+    for (const bn of badNames) {
+      expect(() => validateZipEntryName(bn, { strictKnts: true })).toThrow();
+      await expect(writeZip([{ name: bn, data: 'x' }], { strictKnts: true })).rejects.toThrow();
+    }
+
+    // Encrypted entry (bit 0) and unsupported compression method (method = 12) rejected in readZip
+    const baseZip = await writeZip([{ name: 'manifest.json', data: '{"ok":true}', compress: false }], { strictKnts: true });
+    const dvBase = new DataView(baseZip.buffer, baseZip.byteOffset, baseZip.byteLength);
+    const cdOff = dvBase.getUint32(baseZip.byteLength - 6, true);
+
+    const encZip = baseZip.slice();
+    new DataView(encZip.buffer).setUint16(cdOff + 8, ZIP_FLAG_UTF8 | ZIP_FLAG_ENCRYPTED, true);
+    await expect(readZip(encZip, { strictKnts: true })).rejects.toThrow(/cifrad/i);
+
+    const badMethodZip = baseZip.slice();
+    new DataView(badMethodZip.buffer).setUint16(cdOff + 10, 12, true);
+    await expect(readZip(badMethodZip, { strictKnts: true })).rejects.toThrow(/no soportado/i);
+
+    // Zip-bomb 1: entry count > maxEntries
+    const manyEntries = [];
+    for (let i = 0; i < 6; i++) manyEntries.push({ name: `imagenes/img_${i}.jpg`, data: new Uint8Array([1, 2]), compress: false });
+    const manyZip = await writeZip(manyEntries, { maxEntries: 10 });
+    await expect(readZip(manyZip, { maxEntries: 5 })).rejects.toThrow(/límite de entradas/i);
+
+    // Zip-bomb 2: highly compressible 256 KB zeros compressed to < 1 KB -> rejected by maxEntryBytes AND by forged small uncompSize!
+    const bombRaw = new Uint8Array(256 * 1024);
+    const bombZip = await writeZip([{ name: 'data.json', data: bombRaw, compress: true }], { strictKnts: true });
+    expect(bombZip.byteLength).toBeLessThan(2048);
+    await expect(readZip(bombZip, { strictKnts: true, maxEntryBytes: 32 * 1024 })).rejects.toThrow(/tamaño máximo/i);
+
+    // Forged header claiming uncompSize = 16 bytes while deflate stream actually expands to 256 KB
+    const forgedBomb = bombZip.slice();
+    const dvBomb = new DataView(forgedBomb.buffer);
+    const bombCdOff = dvBomb.getUint32(forgedBomb.byteLength - 6, true);
+    dvBomb.setUint32(22, 16, true); // LFH uncompSize
+    dvBomb.setUint32(bombCdOff + 24, 16, true); // CDH uncompSize
+    await expect(readZip(forgedBomb, { strictKnts: true, maxEntryBytes: 32 * 1024 })).rejects.toThrow(/tamaño máximo|inconsistente/i);
+
+    // Zip-bomb 3: image exceeding maxImgBytes
+    const bigImgZip = await writeZip([{ name: 'imagenes/grande_1.jpg', data: new Uint8Array(2048), compress: false }], { strictKnts: true });
+    await expect(readZip(bigImgZip, { strictKnts: true, maxImgBytes: 1024 })).rejects.toThrow(/tamaño máximo/i);
   });
 });

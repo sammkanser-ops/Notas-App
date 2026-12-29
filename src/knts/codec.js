@@ -26,26 +26,14 @@ import { hideBusy, showBusy, withBusy } from '../storage/busy.js';
 import { save } from '../storage/web.js';
 import { collectImgs, fsMk, fsRename, fsWriteAtomic, webImgNote } from '../storage/fs.js';
 import { hydrateDbFullClone, hydrateProjectFullClone } from '../storage/loader.js';
+import { crc32Num } from './zip.js';
 
 export const isV2Proj = p => !!(p && (p.type === 'matrix' || p.type === 'macro'));
 export const kntsVerFor = p => (isV2Proj(p) ? 2 : 1);
 export const isKntsProj = d => !!(d && ((d.formato === 'knts' && typeof d.version === 'number' && d.version >= 1 && d.version <= KNTS_VER && d.tipo === 'proyecto') || (d.tipo === 'proyecto' && d.v === 1)));
 
-// --- Integrity hashing (SHA-256 via WebCrypto + pure-JS SHA-256 verifier + IEEE CRC-32 fallback for HTTP) ---
-let _crcTbl = null;
-export function crc32Hex(u8) {
-  if (!_crcTbl) {
-    _crcTbl = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-      _crcTbl[i] = c >>> 0;
-    }
-  }
-  let crc = 0xffffffff;
-  for (let i = 0; i < u8.length; i++) crc = _crcTbl[(crc ^ u8[i]) & 0xff] ^ (crc >>> 8);
-  return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
-}
+// --- Integrity hashing (SHA-256 via WebCrypto + pure-JS SHA-256 verifier + shared IEEE CRC-32 from zip.js) ---
+export const crc32Hex = u8 => crc32Num(u8).toString(16).padStart(8, '0');
 
 const _K256 = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
