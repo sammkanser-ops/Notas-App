@@ -39,6 +39,8 @@ import {
 } from '../src/storage/web.js';
 import { buildJournalEntry } from '../src/storage/journal.js';
 import { srvMinimapSvg } from '../src/matrix/matrix.js';
+import { hasPendingFabHold, initMenuEvents, menu, setFabOpen } from '../src/ui/menu.js';
+import { computeSqliteVerdict } from '../src/dev/bench.js';
 import {
   BLEED,
   MAX_TILES,
@@ -1216,18 +1218,108 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
   });
 });
 
+describe('menu FAB (+) hitbox guard (v1.5.1)', () => {
+  it('blocks .pr clicks behind #fabw on sub-button tap, outside tap, and backButton without leaking timers or listeners', () => {
+    document.body.innerHTML = [
+      '<div id="menu">',
+      '  <div class="bar"><button id="mb"></button><input id="q"><button id="bk"></button><button id="cfg"></button></div>',
+      '  <div class="mbody"><div id="tgp"><div id="tgl"></div><button id="atg"></button></div><div id="list" class="list"></div></div>',
+      '  <div id="fabw">',
+      '    <button id="addMac" class="fab sub"></button>',
+      '    <button id="addX" class="fab sub"></button>',
+      '    <button id="addT" class="fab sub"></button>',
+      '    <button id="addD" class="fab sub"></button>',
+      '    <button id="add" class="fab"></button>',
+      '  </div>',
+      '</div>',
+      '<div id="proj"><button id="back"></button><span id="pt"></span><div id="tt"></div><div id="cv"><div id="mapW"></div><canvas id="mapO"></canvas></div><div id="mxv"></div><div id="shs"></div><div id="tabs"></div><div id="mtabs"></div><div id="roBdg"></div><div id="tab"><button id="bc"></button><button id="bs"></button></div><div id="fl"></div><div id="fls"></div></div>',
+    ].join('');
+
+    S.FSOK = false;
+    S.webReady = false;
+    S.cur = null;
+    S.db = norm({
+      tags: [],
+      projects: [{ id: 'p_back', name: 'Proyecto Detrás', tagId: '', folders: [], links: [], groups: [] }],
+    });
+    initMenuEvents();
+    menu();
+
+    const mn = document.getElementById('menu');
+    const fw = document.getElementById('fabw');
+    const addBtn = document.getElementById('add');
+    const addTBtn = document.getElementById('addT');
+    const prRow = document.querySelector('#list .pr');
+    expect(prRow).not.toBeNull();
+
+    const makePtr = (type, x = 200, y = 200) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      ev.clientX = x;
+      ev.clientY = y;
+      ev.pointerId = 1;
+      return ev;
+    };
+
+    // (a) Open #fabw -> #menu gets .fab-o
+    addBtn.dispatchEvent(makePtr('pointerdown'));
+    addBtn.dispatchEvent(makePtr('pointerup'));
+    expect(fw.classList.contains('o')).toBe(true);
+    expect(mn.classList.contains('fab-o')).toBe(true);
+
+    // (b) Tap #addT -> synthetic click falls onto .pr behind it -> project MUST NOT open, .bw MUST open, hold cleaned up
+    addTBtn.dispatchEvent(makePtr('pointerdown'));
+    addTBtn.dispatchEvent(makePtr('pointerup'));
+    expect(fw.classList.contains('o')).toBe(false);
+    expect(mn.classList.contains('fab-o')).toBe(true);
+    expect(document.querySelector('.bw')).not.toBeNull();
+    prRow.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(S.cur).toBeNull();
+    expect(mn.classList.contains('fab-o')).toBe(false);
+    expect(hasPendingFabHold()).toBe(false);
+    document.querySelectorAll('.bw').forEach(el => el.remove());
+
+    // (c) Open #fabw again -> close by tapping outside directly on .pr (pointerdown + pointerup + click) -> project MUST NOT open
+    addBtn.dispatchEvent(makePtr('pointerdown'));
+    addBtn.dispatchEvent(makePtr('pointerup'));
+    expect(mn.classList.contains('fab-o')).toBe(true);
+    prRow.dispatchEvent(makePtr('pointerdown'));
+    expect(fw.classList.contains('o')).toBe(false);
+    expect(mn.classList.contains('fab-o')).toBe(true);
+    prRow.dispatchEvent(makePtr('pointerup'));
+    prRow.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(S.cur).toBeNull();
+    expect(mn.classList.contains('fab-o')).toBe(false);
+    expect(hasPendingFabHold()).toBe(false);
+
+    // (d) Open #fabw -> close via backButton (setFabOpen(false, true)) -> immediate release & .pr opens normally afterwards
+    setFabOpen(true);
+    expect(mn.classList.contains('fab-o')).toBe(true);
+    setFabOpen(false, true);
+    expect(fw.classList.contains('o')).toBe(false);
+    expect(mn.classList.contains('fab-o')).toBe(false);
+    expect(hasPendingFabHold()).toBe(false);
+
+    // Now clicking .pr opens the project normally
+    prRow.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(S.cur && S.cur.id).toBe('p_back');
+    S.cur = null;
+  });
+});
+
 describe('built singlefile index.html', () => {
   it('exists, preserves PROD invariants, exposes APP_VER for Electron sync, and boots cleanly in jsdom', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.5\.0'/);
+    expect(built).toMatch(/const APP_VER='1\.5\.1'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
-    expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV__|\[DEV/);
+    expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV_BUILD__|__DEV__|\[DEV/);
     const cssOf = s => s.slice(s.indexOf('<style'), s.indexOf('</style>')).replace(/^<style[^>]*>/i, '');
     const srcCss = fs.readFileSync(path.join(root, 'src/styles/app.css'), 'utf8');
-    expect(srcCss.trim()).toBe(cssOf(ref).trim());
+    // Strict CSS parity: reference CSS + exactly the single #menu.fab-o .list guard rule
+    const normNl = s => s.replace(/\r\n/g, '\n').trim();
+    expect(normNl(srcCss)).toBe(normNl(cssOf(ref)) + '\n#menu.fab-o .list{pointer-events:none}');
     expect((cssOf(built).match(/box-shadow\s*:/gi) || []).length).toBe((cssOf(ref).match(/box-shadow\s*:/gi) || []).length);
     // Compare non-prefixed mask: declarations (Vite's CSS minifier emits -webkit-mask duplicates for existing mask: rules)
     expect((cssOf(built).match(/(?<!-webkit-)\bmask\s*:/gi) || []).length).toBe((cssOf(ref).match(/(?<!-webkit-)\bmask\s*:/gi) || []).length);
@@ -1239,5 +1331,30 @@ describe('built singlefile index.html', () => {
     expect(dom.window.document.getElementById('busyPill')).not.toBeNull();
     expect(errors).toEqual([]);
     dom.window.close();
+  });
+
+  it('builds isolated index-DEV-U.1.html without PROD keys or sync-web marker, and evaluates SQLite thresholds accurately', () => {
+    const devPath = path.join(root, 'index-DEV-U.1.html');
+    expect(fs.existsSync(devPath)).toBe(true);
+    const devHtml = fs.readFileSync(devPath, 'utf8');
+    expect(devHtml).toContain('<title>[DEV U.1] Notas</title>');
+    expect(devHtml).toContain('DEV U.1 · NO USAR CON DATOS REALES');
+    expect(devHtml).toContain('1.5.1-dev-U.1');
+    expect(devHtml).toContain('notas_dev_u1');
+    expect(devHtml).toContain('notas_dev_u1_db');
+    expect(devHtml).toContain('Notas_DEV_U1');
+    expect(devHtml).toContain('notas_dev_u1_sync');
+    // Must NEVER expose Electron sync-web.js marker or active PROD storage keys
+    expect(devHtml).not.toMatch(/<!--\s*const APP_VER=/);
+    expect(devHtml).not.toContain('notas_v1');
+    expect(devHtml).not.toContain('notas_db_v1');
+    expect(devHtml).not.toContain('notas_v1_sync');
+
+    // SQLite Phase 2 verdict thresholds (Plan T.5 B.4)
+    expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 650, killReloadStatus: 'PASS', saveFrameP95Ms: 16.5 }).needSqlite).toBe(false);
+    expect(computeSqliteVerdict({ compactMain30kMs: 55, coldLoad200Ms: 650, killReloadStatus: 'PASS', saveFrameP95Ms: 16.5 }).needSqlite).toBe(true);
+    expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 2200, killReloadStatus: 'PASS', saveFrameP95Ms: 16.5 }).needSqlite).toBe(true);
+    expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 650, killReloadStatus: 'FAIL', saveFrameP95Ms: 16.5 }).needSqlite).toBe(true);
+    expect(computeSqliteVerdict({ compactMain30kMs: 18, coldLoad200Ms: 650, killReloadStatus: 'PASS', saveFrameP95Ms: 36 }).needSqlite).toBe(true);
   });
 });

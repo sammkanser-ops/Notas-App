@@ -2,13 +2,13 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.5.0`** modular Vite — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.5.1`** modular Vite — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
-- **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd test` (Vitest + jsdom).
-- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `Info Kai/contexto-actual.md`, `Info Kai/historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `Informacion dada por Giselle (Claude)/`, `Info Kai/hoja-de-ruta-arquitectura.md` e `Info Kai/idea-mega-proyecto.md`.
+- **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd run build:dev` (genera `index-DEV-U.1.html` aislado sin tocar PROD), `npm.cmd test` (Vitest + jsdom).
+- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `Info Kai/contexto-actual.md`, `Info Kai/historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `Informacion dada por Giselle (Claude)/`, `Info Kai/hoja-de-ruta-arquitectura.md` e `Info Kai/idea-mega-proyecto.md`.
 
 ---
 
@@ -110,12 +110,23 @@
   - **`.knts` blindado (`src/knts/codec.js`):** integridad `sha256` (`crypto.subtle.digest` con fallback `sha256` puro en HTTP y lectura `crc32` compatible) y `stats` (`{projects, folders, strokes, imgs}`) retrocompatibles con `KNTS_VER=2`; eliminado `catch` silencioso en `empacar()`; verificación post-escritura (*write-verify* `<ruta>.tmp` → `readFile` → `desempacar` → `fsRename` en FS y verificación en memoria en Web) y modal de confirmación previa cuando `collectImgs` supera límites de imágenes/tamaño.
   - **FS atómico + diario incremental + protección OneDrive/GC (`src/storage/fs.js`, `src/storage/journal.js`, `C:\notas-app-pc\{main.js,preload.js}`):** `fsWriteAtomic` (`tmp` + `fsync`/`stat` + `rename` con 3 reintentos `80/200/500 ms` ante `EBUSY`/`EPERM`/`EACCES` y limpieza de `.tmp` en `fsLoad()`), `.bak` validado antes de rotar, renombrado seguro y aislamiento de errores por proyecto; conflictos duplicados de OneDrive movidos a `Notas/conflictos/<nombre>__<timestamp>.json` (0 `deleteFile`); `S.fsImgGcBlocked` pausa GC de `.jpg` si hay archivos dañados; diario `proyectos/<id>.journal.ndjson` (`FS.appendFile`, compactación a `>=25` trazos / `3 s` / salir / fondo / cierre) y protocolo IPC de cierre seguro `app-before-close` / `app-flush-done` (`3 000 ms`) en Electron.
   - **Web IDB v2 por proyecto + diario + multi-pestaña (`src/storage/web.js`, `src/canvas/dibujo.js`, `src/main.js`):** migración automática `notas_db_v1` `v1 → v2` (`meta`, `projects`, `projects_bak`, `journal`), guardado `O(proyecto sucio)` sin retener `wbLast` global, salvavidas síncrono `notas_v1_jnl_emerg` (`< 2 MB`) en `pagehide`, control optimista `rev` + `BroadcastChannel('notas_v1_sync')` con modal de conflicto (recargar o guardar copia), pestaña inactiva sin escrituras en `visibilitychange`, purga de `projects_bak` + alerta persistente ante `QuotaExceededError`, y corrección en `dibujo.js` para que `pointerup` sin `pz` no dispare `save()` completo tras cada trazo (`20/20` tests Vitest en verde). — Kai
+- **`v1.5.1` (tanda `T.5` — Fix hitbox del botón `+` + benchmark aislado `index-DEV-U.1.html`):**
+  - **Bug del botón `+` (`src/ui/menu.js`, `src/styles/app.css`, `src/storage/fs.js`):** añadida regla única `#menu.fab-o .list{pointer-events:none}` (0 `box-shadow`, 0 `mask`) y helper `setFabOpen(on, immediate, waitForUp)` (registrado en `S.fn.setFabOpen` para `backButton` de Android). Al desplegar `#fabw` o cerrarlo por sub-botón / toque exterior (y también al cerrar `#tgp`), se retiene `.fab-o` hasta el primer `click` en fase de captura (dejando pasar clics ya dentro de `.bw`/`.md`) o `400 ms` tras `pointerup` sin fugas de listeners/timers y sin tocar `tap()` global.
+  - **Benchmark de almacenamiento aislado (`index-DEV-U.1.html`, `src/dev/{bench,metrics}.js`, `scripts/sync-dev.mjs`, `vite.config.js`):** compilado con `npm.cmd run build:dev` (`__DEV_BUILD__ = true` solo en modo `devbench`, 100 % eliminado por *tree-shaking* en PROD; nunca escribe `index.html` ni inyecta marcador `APP_VER`). Aislamiento total en `K='notas_dev_u1'`, `IDB_NAME='notas_dev_u1_db'`, `ROOT='Notas_DEV_U1'`, `SYNC_CH='notas_dev_u1_sync'`, insignia roja fija y `APP_VER='1.5.1-dev-U.1'`. Incluye Suite Decisión SQLite (umbrales B.4: compactación 30k `<= 50 ms`, apertura 200 proy. `<= 2 s`, Kill & Reload `PASS`, frames `p95 <= 33 ms`), comparativa «Antes» vs T.4, generadores (50/200/500 proy., 10k/30k/80k trazos, macro 16S/16M), `.knts`, memoria/cuota y purga DEV (`22/22` tests Vitest en verde). — Kai
+
+### Cómo correr `index-DEV-U.1.html` sin tocar datos reales ni publicar DEV
+
+| Plataforma | Cómo ejecutar el benchmark | Cómo volver a PROD (obligatorio antes de empaquetar) |
+|---|---|---|
+| **Web (PC / móvil)** | Abrir `index-DEV-U.1.html` directo en el navegador (usa `notas_dev_u1_db` y `notas_dev_u1_sync`). | Cerrar la pestaña; opcionalmente pulsar «Purgar datos DEV». |
+| **PC (Electron)** | Copiar `index-DEV-U.1.html` → `C:\notas-app-pc\www\index.html` y correr `npx electron .` (escribe en `Documentos\Notas_DEV_U1\`). | Correr `npm.cmd run sync` (o `npm.cmd start` / `npm.cmd run build`) en `C:\notas-app-pc` para re-sincronizar el `index.html` PROD raíz. |
+| **Tablet (Android APK)** | Copiar `index-DEV-U.1.html` → `C:\notas-app\www\index.html`, correr `npm.cmd run sync` y lanzar debug en Android Studio. | **Volver a copiar el `index.html` PROD** a `C:\notas-app\www\index.html` y correr `npm.cmd run sync` antes de armar un APK de uso real. |
 
 ---
 
 ## 4. Pendientes / próximos pasos
 
 - **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
-- **Pendientes próximos:** pantalla de carga inicial al abrir la app (pendiente de diseño del usuario), guardado incremental por trazo (SQLite WAL / tablas IndexedDB para eliminar las pausas de guardado de `83–169 ms`), recompilar instalador de PC y APK Android con `v1.4.0` modular cuando se desee, actualización de icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
+- **Pendientes próximos:** **T.6 (Fase 1.5 ligera — sin SQLite según `veredicto-U.1-tres-plataformas.md` de Merit):** (1) eliminar el string `json` completo en `S.lastF` de `src/storage/fs.js` (`73–86 MB` en RAM en PC/tablet), (2) eliminar `cloneObj()` (`JSON.parse(JSON.stringify)`) en `saveProjectTx()` de `src/storage/web.js` (pico `1.87–2.53 s` en Firefox con 30k trazos), (3) corregir `purgeAllDevData` y captura de `80k`/`coldLoad200Ms` en `src/dev/bench.js`. Después: pantalla de carga inicial (pendiente de diseño del usuario), icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
 
 — Kai

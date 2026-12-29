@@ -3,6 +3,7 @@ import { $, aviso, msg, uid } from '../core/dom.js';
 import { normRec, normTh } from '../core/color.js';
 import { allFolders, isMacro, norm } from '../core/model.js';
 import { applyJournalEntries, parseNdjsonJournal } from './journal.js';
+import { devRecBoot, devRecCompact, devRecJournal } from '../dev/metrics.js';
 
 let lastMeta = '', wt2 = 0, busy = false, again = false, ptrDn = 0, forceCompact = false;
 let flushProm = null, jnlT = 0, jnlChain = Promise.resolve(), conflictSeq = 0;
@@ -165,8 +166,12 @@ async function quarantineConflict(loserNm, allNamesSet) {
 }
 
 export async function fsLoad() {
+  const _t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+  let _ioMs = 0, _jnlMs = 0, _jnlCnt = 0;
   const fs = getFS();
+  const _ti0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
   await fsInit();
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _ti0;
   S.fsNeedFix = false;
   S.fsBad.clear();
   S.fsImgGcBlocked = false;
@@ -185,10 +190,16 @@ export async function fsLoad() {
 
   let meta = { tags: [], order: [] }, metaRec = false;
   try {
-    meta = JSON.parse((await fs.readFile({ path: ROOT + '/meta.json', directory: S.DIR, encoding: 'utf8' })).data);
+    const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+    const mr = await fs.readFile({ path: ROOT + '/meta.json', directory: S.DIR, encoding: 'utf8' });
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
+    meta = JSON.parse(mr.data);
   } catch (_) {
     try {
-      meta = JSON.parse((await fs.readFile({ path: ROOT + '/meta.json.bak', directory: S.DIR, encoding: 'utf8' })).data);
+      const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+      const mr = await fs.readFile({ path: ROOT + '/meta.json.bak', directory: S.DIR, encoding: 'utf8' });
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
+      meta = JSON.parse(mr.data);
       metaRec = true;
       S.fsNeedFix = true;
     } catch (_) {}
@@ -198,7 +209,10 @@ export async function fsLoad() {
 
   let names = [];
   try {
-    names = (await fs.readdir({ path: ROOT + '/proyectos', directory: S.DIR })).files.map(f => (typeof f === 'string' ? { name: f, mt: 0 } : { name: f.name, mt: +f.mtime || 0 }));
+    const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+    const rd = await fs.readdir({ path: ROOT + '/proyectos', directory: S.DIR });
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
+    names = rd.files.map(f => (typeof f === 'string' ? { name: f, mt: 0 } : { name: f.name, mt: +f.mtime || 0 }));
   } catch (_) {}
 
   const cleanNames = [];
@@ -235,13 +249,17 @@ export async function fsLoad() {
     if (!/\.json$/i.test(nm)) continue;
     let ok = false;
     try {
+      const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       const raw = (await fs.readFile({ path: ROOT + '/proyectos/' + nm, directory: S.DIR, encoding: 'utf8' })).data;
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
       const p = JSON.parse(raw);
       if (p && p.id) { putP(p, nm, raw, mt); ok = true; }
     } catch (_) {}
     if (!ok) {
       try {
+        const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
         const raw = (await fs.readFile({ path: ROOT + '/proyectos/' + nm + '.bak', directory: S.DIR, encoding: 'utf8' })).data;
+        if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
         const p = JSON.parse(raw);
         if (p && p.id) { putP(p, nm, '', mt); S.fsNeedFix = true; ok = true; aviso('Recuperado ' + nm + ' desde copia .bak'); }
       } catch (_) {}
@@ -285,7 +303,10 @@ export async function fsLoad() {
     const rec = seen.get(pid);
     if (!rec) continue;
     try {
+      const _tr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       const rawJ = (await fs.readFile({ path: ROOT + '/proyectos/' + nm, directory: S.DIR, encoding: 'utf8' })).data;
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tr;
+      const _tj = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       const { entries } = parseNdjsonJournal(rawJ);
       if (entries.length) {
         applyJournalEntries(rec.p, entries);
@@ -294,6 +315,7 @@ export async function fsLoad() {
       } else {
         try { await fs.deleteFile({ path: ROOT + '/proyectos/' + nm, directory: S.DIR }); } catch (_) {}
       }
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) { _jnlMs += performance.now() - _tj; _jnlCnt += entries.length; }
     } catch (_) {}
   }
 
@@ -322,6 +344,7 @@ export async function fsLoad() {
     if (f && f.kind === 'img' && /^[\w-]+\.jpg$/.test(f.img)) S.lastImgs.add(f.img);
   }));
 
+  const _tn0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
   const normalized = norm({
     tags: Array.isArray(meta.tags) ? meta.tags : [],
     projects,
@@ -331,6 +354,7 @@ export async function fsLoad() {
     folC: meta.folC,
     liveDrag: meta.liveDrag,
   });
+  const _normMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tn0 : 0;
 
   if (recoveredJnlPids.size) {
     for (const p of normalized.projects) {
@@ -351,6 +375,20 @@ export async function fsLoad() {
         S.fsNeedFix = true;
       }
     }
+  }
+
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+    const tot = performance.now() - _t0;
+    devRecBoot({
+      backend: 'FS (' + S.DIR + ')',
+      projects: normalized.projects.length,
+      totalMs: tot,
+      ioReadMs: _ioMs,
+      journalReplayMs: _jnlMs,
+      journalEntries: _jnlCnt,
+      normMs: _normMs,
+      mainThreadMs: Math.max(0, tot - _ioMs),
+    });
   }
 
   return normalized;
@@ -377,6 +415,7 @@ function fsJournalCompactTick() {
 }
 
 export function fsAppendJournal(pid, entry) {
+  const _t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
   const fs = getFS();
   if (!fs || !S.FSOK || S.fsErr || !pid || !entry) return Promise.resolve(false);
   if (typeof fs.appendFile !== 'function') {
@@ -389,11 +428,14 @@ export function fsAppendJournal(pid, entry) {
   const cnt = (jnlCount.get(pid) || 0) + 1;
   jnlCount.set(pid, cnt);
   const line = JSON.stringify(entry) + '\n';
+  const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _t0 : 0;
   const rel = ROOT + '/proyectos/' + jname(pid);
 
   const op = jnlChain.then(async () => {
     try {
+      const _tIo = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       await fs.appendFile({ path: rel, data: line, directory: S.DIR, encoding: 'utf8' });
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) devRecJournal(_mainMs, performance.now() - _tIo, line.length);
       return true;
     } catch (_) {
       S.fsDirty.add(pid);
@@ -451,12 +493,15 @@ export function fsFlush(compactAll = false) {
           const hasJnl = (jnlCount.get(p.id) || 0) > 0;
           if (!full && l && !dirty.has(p.id) && !(doCompact && hasJnl)) continue;
           const seqSnap = jnlSeq.get(p.id) || 0;
+          const _tm0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
           const file = fname(p), j = JSON.stringify(p);
           const renamed = !!(l && l.file && l.file !== file);
           const changed = !l || l.json !== j || renamed || hasJnl;
+          const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tm0 : 0;
           if (!changed) continue;
 
           try {
+            const _tio0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
             if (!renamed && l && l.file && !S.fsBad.has(p.id)) {
               await fsMakeBak(ROOT + '/proyectos/' + l.file, ROOT + '/proyectos/' + file + '.bak', S.DIR);
             }
@@ -484,6 +529,9 @@ export function fsFlush(compactAll = false) {
               }
             }
             S.lastF.set(p.id, { file, json: j });
+            if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+              devRecCompact({ backend: 'FS', pid: p.id, mainMs: _mainMs, ioMs: performance.now() - _tio0, bytes: j.length });
+            }
           } catch (projErr) {
             S.fsDirty.add(p.id);
             failedNames.push(p.name || p.id);
@@ -738,7 +786,7 @@ export function setupAndroidListeners() {
       const tp = $('#tgp');
       if (tp && tp.classList.contains('o')) { tp.classList.remove('o'); $('#menu').classList.remove('tp'); return; }
       const fw = $('#fabw');
-      if (fw && fw.classList.contains('o')) { fw.classList.remove('o'); return; }
+      if (fw && fw.classList.contains('o')) { if (S.fn.setFabOpen) S.fn.setFabOpen(false, true); else fw.classList.remove('o'); return; }
       const pcp = document.querySelector('.pcp.o');
       if (pcp) { if (pcp._close) pcp._close(); else pcp.classList.remove('o'); return; }
       const sl = document.querySelector('.sl:not([hidden])');

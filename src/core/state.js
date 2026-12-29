@@ -1,11 +1,13 @@
-export const K = 'notas_v1';
-export const ROOT = 'Notas';
+const _IS_DEV = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__;
+export const K = _IS_DEV ? 'notas_dev_u1' : 'notas_v1';
+export const ROOT = _IS_DEV ? 'Notas_DEV_U1' : 'Notas';
+export const IDB_NAME = _IS_DEV ? 'notas_dev_u1_db' : 'notas_db_v1';
+export const SYNC_CH = _IS_DEV ? 'notas_dev_u1_sync' : 'notas_v1_sync';
 export const IMG = 'imagenes';
-export const APP_VER = '1.5.0';
+const PROD_APP_VER = '1.5.1';
+export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-U.1' : PROD_APP_VER;
 export const PATCH = [
-  'Guardado atómico blindado y diario incremental de trazos: dibujar en lienzos grandes guarda al instante sin pausas y protege tus proyectos ante cierres inesperados o bloqueos de OneDrive.',
-  'Almacenamiento web por proyecto con protección entre pestañas abiertas y recuperación de emergencia al cerrar el navegador.',
-  'Archivos .knts blindados con verificación criptográfica de integridad (SHA-256), validación post-escritura y aviso previo si un respaldo supera el límite de imágenes.',
+  'Corregido el botón «+» del menú principal: mientras las opciones de creación están desplegadas (o al cerrarlas), los proyectos situados detrás quedan bloqueados para no abrirse por accidente.',
 ];
 
 export const KNTS_VER = 2;

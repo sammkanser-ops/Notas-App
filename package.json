@@ -1,12 +1,13 @@
 {
   "name": "notas-app",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "private": true,
   "type": "module",
   "description": "Aplicación de notas visuales con mapas mentales, matriz, macroproyectos y lienzos de dibujo.",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/sync-dist.mjs",
+    "build:dev": "vite build --mode devbench && node scripts/sync-dev.mjs",
     "preview": "vite preview",
     "test": "vitest run"
   },

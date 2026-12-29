@@ -289,3 +289,4 @@ body.mac-ro .sh .hd input{pointer-events:none}
 /* r5: gpu & click-conn */
 #cv,#mxSc{contain:layout paint}
 .pt.src:after{background:var(--ac);border-color:var(--tx)}
+#menu.fab-o .list{pointer-events:none}

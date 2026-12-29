@@ -1,14 +1,13 @@
-import { K, S, getFS } from '../core/state.js';
+import { IDB_NAME, K, S, SYNC_CH, getFS } from '../core/state.js';
 import { aviso, esc, uid } from '../core/dom.js';
 import { normRec, normTh } from '../core/color.js';
 import { norm } from '../core/model.js';
 import { applyJournalEntries, buildJournalEntry } from './journal.js';
+import { devRecBoot, devRecCompact, devRecJournal } from '../dev/metrics.js';
 
-const IDB_NAME = 'notas_db_v1';
 const IDB_VER = 2;
 const EMERG_KEY = K + '_jnl_emerg';
 const EMERG_MAX = 2 * 1024 * 1024;
-const SYNC_CH = 'notas_v1_sync';
 
 let idbDb = null, idbOk = false, wbT = 0, wb0 = 0, wbJnlT = 0, wbSeq = 0;
 let wbBusy = false, wbAgain = false, wbProm = null;
@@ -28,6 +27,13 @@ const activeConflictModals = new Set();
 export const getWebProjRev = pid => projRevs.get(pid) || 0;
 export const getTabId = () => TAB_ID;
 export const webHasPendingWork = () => !!(S.wbDirty || S.wbDirtyPids.size || S.wbDeletedPids.size || S.wbMetaDirty || wbJnlMem.length);
+
+export function devGetWebMemStats() {
+  if (!(typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__)) return { count: 0, bytes: 0 };
+  let bytes = 0;
+  for (const e of wbJnlMem) bytes += JSON.stringify(e).length;
+  return { count: wbJnlMem.length, bytes };
+}
 
 export function webAbruptStopForTest() {
   clearTimeout(wbT);
@@ -359,11 +365,14 @@ async function migrateV1IfNeeded(ls, lsHas, lsTs) {
 }
 
 async function saveProjectTx(p, clearJournalOnly = false) {
+  const _tStart = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+  let _mainMs = 0;
   const expectedRev = projRevs.get(p.id) || 0;
   const snapOpIds = clearJournalOnly
     ? null
     : new Set(wbJnlMem.filter(e => e && e.pid === p.id && e.opId).map(e => e.opId));
   const snapshot = cloneObj(p);
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _mainMs += performance.now() - _tStart;
   const now = Date.now();
   let conflict = false;
   let nextRev = expectedRev + 1;
@@ -385,11 +394,13 @@ async function saveProjectTx(p, clearJournalOnly = false) {
         return;
       }
       nextRev = ((stored && stored.rev) || 0) + 1;
+      const _tp0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
       if (!clearJournalOnly && stored && stored.data && now - (lastBakAt.get(p.id) || 0) > 6e4) {
         bs.put({ id: p.id, rev: stored.rev, backedAt: now, data: stored.data });
         lastBakAt.set(p.id, now);
       }
       ps.put({ id: p.id, rev: nextRev, updatedAt: now, tabId: TAB_ID, data: snapshot });
+      if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _mainMs += performance.now() - _tp0;
       const idx = js.index('pid');
       if (typeof idx.openCursor === 'function') {
         const curReq = idx.openCursor(p.id);
@@ -448,6 +459,16 @@ async function saveProjectTx(p, clearJournalOnly = false) {
       tx.objectStore('kv').delete('main');
       tx.objectStore('kv').delete('prev');
     } catch (_) {}
+  }
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ && !clearJournalOnly) {
+    const tot = performance.now() - _tStart;
+    devRecCompact({
+      backend: 'Web IDB',
+      pid: p.id,
+      mainMs: _mainMs,
+      ioMs: Math.max(0, tot - _mainMs),
+      bytes: JSON.stringify(snapshot).length,
+    });
   }
   return true;
 }
@@ -514,6 +535,8 @@ async function saveMetaTx() {
 }
 
 export async function webLoad() {
+  const _t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
+  let _ioMs = 0, _jnlMs = 0, _normMs = 0;
   projRevs.clear();
   lastBakAt.clear();
   knownPids.clear();
@@ -532,6 +555,7 @@ export async function webLoad() {
   try { lsTs = +(localStorage.getItem(K + '_ts') || 0) || 0; } catch (_) {}
 
   try {
+    const _tIo0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     idbDb = await idbOpen();
     idbOk = true;
     setupSyncChannel();
@@ -542,6 +566,7 @@ export async function webLoad() {
     metaRev = mRec.rev || 1;
     const pRecs = (await idbGetAll('projects')) || [];
     const bakRecs = (await idbGetAll('projects_bak')) || [];
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tIo0;
     const bakMap = new Map(bakRecs.map(b => [b.id, b]));
 
     const pMap = new Map();
@@ -562,7 +587,9 @@ export async function webLoad() {
     }
 
     // Collect pending journal entries from IDB + emergency localStorage lifeline
+    const _tJio = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     const idbJnls = (await idbGetAll('journal')) || [];
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _ioMs += performance.now() - _tJio;
     idbJnls.sort((a, b) => (a.seq || 0) - (b.seq || 0));
     const seenOpIds = new Set(idbJnls.map(e => e && e.opId).filter(Boolean));
 
@@ -607,9 +634,11 @@ export async function webLoad() {
       if (!arr) byPid.set(e.pid, (arr = []));
       arr.push(e);
     }
+    const _tJr = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     for (const [pid, entries] of byPid) {
       if (applyJournalEntries(pMap.get(pid), entries) > 0) touchedPids.add(pid);
     }
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _jnlMs = performance.now() - _tJr;
 
     const order = Array.isArray(mRec.order) ? mRec.order : [];
     const projects = [...pMap.values()];
@@ -618,6 +647,7 @@ export async function webLoad() {
       return (i < 0 ? 1e9 : i) - (j < 0 ? 1e9 : j);
     });
 
+    const _tNm = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     const outDb = norm({
       tags: Array.isArray(mRec.tags) ? mRec.tags : [],
       projects,
@@ -627,6 +657,7 @@ export async function webLoad() {
       folC: mRec.folC,
       liveDrag: mRec.liveDrag,
     });
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _normMs = performance.now() - _tNm;
 
     outDb.projects.forEach(p => knownPids.add(p.id));
     lastMetaJson = JSON.stringify(buildMetaPayload(outDb));
@@ -649,6 +680,19 @@ export async function webLoad() {
     }
 
     wbSeq = Math.max(lsTs, Date.now());
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+      const tot = performance.now() - _t0;
+      devRecBoot({
+        backend: 'Web (IndexedDB v2)',
+        projects: outDb.projects.length,
+        totalMs: tot,
+        ioReadMs: _ioMs,
+        journalReplayMs: _jnlMs,
+        journalEntries: allJnls.length,
+        normMs: _normMs,
+        mainThreadMs: Math.max(0, tot - _ioMs),
+      });
+    }
     return outDb;
   } catch (_) {
     idbOk = false;
@@ -656,6 +700,19 @@ export async function webLoad() {
   }
   ls.projects.forEach(p => knownPids.add(p.id));
   lastMetaJson = JSON.stringify(buildMetaPayload(ls));
+  if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+    const tot = performance.now() - _t0;
+    devRecBoot({
+      backend: 'Web (localStorage)',
+      projects: ls.projects.length,
+      totalMs: tot,
+      ioReadMs: 0,
+      journalReplayMs: 0,
+      journalEntries: 0,
+      normMs: 0,
+      mainThreadMs: tot,
+    });
+  }
   return ls;
 }
 
@@ -831,6 +888,7 @@ export function save(pid) {
 }
 
 export function saveStrokeOp(f, opPayload) {
+  const _t0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
   if (S.fsErr) { save(); return Promise.resolve(false); }
   const p = S.cur;
   if (!p || !f || !opPayload) { save(); return Promise.resolve(false); }
@@ -860,10 +918,18 @@ export function saveStrokeOp(f, opPayload) {
     return Promise.resolve(false);
   }
 
+  let _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _t0 : 0;
   const writeOp = runWithQuotaRetry(async () => {
+    const _tp0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     const tx = idbDb.transaction('journal', 'readwrite');
-    tx.objectStore('journal').add(cloneObj(entry));
+    const cloned = cloneObj(entry);
+    tx.objectStore('journal').add(cloned);
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _mainMs += performance.now() - _tp0;
+    const _tIo = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
     await txDone(tx);
+    if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
+      devRecJournal(_mainMs, performance.now() - _tIo, JSON.stringify(cloned).length);
+    }
     return true;
   }).catch(err => {
     if (isQuotaErr(err)) showPersistentQuotaBanner();

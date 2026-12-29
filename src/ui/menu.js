@@ -10,6 +10,82 @@ import { draw, fitScene, tf } from '../map/engine.js';
 import { copyProjectToMacro, fls, mxDraw, mxReset, mxTabs, syncMacRo, syncTabHeights } from '../matrix/matrix.js';
 import { flo, flushAllTxt, fpClose, sheets } from './sheets.js';
 
+let fabHoldT = 0;
+let fabCleanup = null;
+
+function clearFabHold() {
+  if (fabHoldT) { clearTimeout(fabHoldT); fabHoldT = 0; }
+  if (fabCleanup) { const fn = fabCleanup; fabCleanup = null; fn(); }
+}
+
+export function hasPendingFabHold() {
+  return !!(fabHoldT || fabCleanup);
+}
+
+function holdMenuList(waitForUp = false) {
+  clearFabHold();
+  const mn = $('#menu');
+  if (mn) mn.classList.add('fab-o');
+  let upPending = !!waitForUp;
+  const release = () => {
+    clearFabHold();
+    const m = $('#menu');
+    const fw = $('#fabw');
+    if (m && !(fw && fw.classList.contains('o'))) m.classList.remove('fab-o');
+  };
+  const onCapClick = ev => {
+    const t = ev && ev.target;
+    if (t && t.closest && t.closest('.bw, .md')) {
+      release();
+      return;
+    }
+    ev.stopPropagation();
+    release();
+  };
+  const armTimer = () => {
+    if (!upPending) return;
+    upPending = false;
+    document.removeEventListener('pointerup', armTimer, true);
+    document.removeEventListener('pointercancel', armTimer, true);
+    fabHoldT = setTimeout(release, 400);
+  };
+  const onBlur = () => release();
+  document.addEventListener('click', onCapClick, { capture: true, once: true });
+  window.addEventListener('blur', onBlur, { once: true });
+  if (upPending) {
+    document.addEventListener('pointerup', armTimer, true);
+    document.addEventListener('pointercancel', armTimer, true);
+  } else {
+    fabHoldT = setTimeout(release, 400);
+  }
+  fabCleanup = () => {
+    upPending = false;
+    document.removeEventListener('click', onCapClick, true);
+    document.removeEventListener('pointerup', armTimer, true);
+    document.removeEventListener('pointercancel', armTimer, true);
+    window.removeEventListener('blur', onBlur);
+  };
+}
+
+export function setFabOpen(on, immediate = false, waitForUp = false) {
+  const fw = $('#fabw');
+  const mn = $('#menu');
+  if (on) {
+    clearFabHold();
+    if (fw) fw.classList.add('o');
+    if (mn) mn.classList.add('fab-o');
+    return;
+  }
+  const wasOpen = !!(fw && fw.classList.contains('o')) || !!(mn && mn.classList.contains('fab-o'));
+  if (fw) fw.classList.remove('o');
+  if (immediate || !wasOpen) {
+    clearFabHold();
+    if (mn) mn.classList.remove('fab-o');
+    return;
+  }
+  holdMenuList(waitForUp);
+}
+
 const SW = c => {
   const c0 = _h6(c) || DEF_TAG[0], L = getRec('tagC', DEF_TAG), inP = L.includes(c0);
   return L.map(k => '<button type="button" class="cw' + (k === c0 ? ' on' : '') + '" data-c="' + k + '" style="background:' + k + '"></button>').join('') + '<label class="cw cu' + (inP ? '' : ' on') + '" aria-label="Color personalizado"><input type="color" value="' + c0 + '"></label>';
@@ -115,7 +191,7 @@ export function menu() {
   const MT = $('#mtabs');
   if (MT) { MT.innerHTML = ''; MT.style.display = 'none'; }
   syncTabHeights();
-  $('#fabw').classList.remove('o');
+  setFabOpen(false, true);
   fpClose();
   flushAllTxt();
   const fs = getFS();
@@ -274,7 +350,7 @@ export function tsheet(t) {
 }
 
 export function openP(p) {
-  $('#fabw').classList.remove('o');
+  setFabOpen(false, true);
   fpClose();
   S.mapConnFrom = null;
   mxReset();
@@ -340,25 +416,32 @@ export function openP(p) {
 export function initMenuEvents() {
   $('#q').oninput = menu;
   $('#mb').onclick = () => { $('#menu').classList.toggle('tp', $('#tgp').classList.toggle('o')); };
-  $('#list').addEventListener('pointerdown', () => { $('#tgp').classList.remove('o'); $('#menu').classList.remove('tp'); }, true);
-  tap($('#add'), () => {
+  $('#list').addEventListener('pointerdown', () => {
+    const tp = $('#tgp');
+    if (tp && tp.classList.contains('o')) {
+      tp.classList.remove('o');
+      $('#menu').classList.remove('tp');
+      holdMenuList(true);
+    }
+  }, true);
+  tap($('#add'), e => {
     const fw = $('#fabw');
-    if (fw.classList.contains('o')) { fw.classList.remove('o'); sheet(); }
-    else fw.classList.add('o');
+    if (fw.classList.contains('o')) { setFabOpen(false, !!(e && e.type === 'click')); sheet(); }
+    else setFabOpen(true);
   });
   const _addMac = $('#addMac');
-  if (_addMac) tap(_addMac, () => {
-    $('#fabw').classList.remove('o');
+  if (_addMac) tap(_addMac, e => {
+    setFabOpen(false, !!(e && e.type === 'click'));
     if (isPhone()) { aviso('Los macroproyectos se crean en tablet o PC; aquí puedes abrir existentes en solo lectura.'); return; }
     sheet(null, 'macro');
   });
   const _addX = $('#addX');
-  if (_addX) tap(_addX, () => { $('#fabw').classList.remove('o'); sheet(null, 'matrix'); });
-  tap($('#addT'), () => { $('#fabw').classList.remove('o'); sheet(null, 'text'); });
-  tap($('#addD'), () => { $('#fabw').classList.remove('o'); sheet(null, 'draw'); });
+  if (_addX) tap(_addX, e => { setFabOpen(false, !!(e && e.type === 'click')); sheet(null, 'matrix'); });
+  tap($('#addT'), e => { setFabOpen(false, !!(e && e.type === 'click')); sheet(null, 'text'); });
+  tap($('#addD'), e => { setFabOpen(false, !!(e && e.type === 'click')); sheet(null, 'draw'); });
   document.addEventListener('pointerdown', e => {
     const fw = $('#fabw');
-    if (fw && fw.classList.contains('o') && !e.target.closest('#fabw')) fw.classList.remove('o');
+    if (fw && fw.classList.contains('o') && !e.target.closest('#fabw')) setFabOpen(false, false, true);
   }, true);
   $('#back').onclick = menu;
   penScroll($('#list'));

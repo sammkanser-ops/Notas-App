@@ -2,6 +2,7 @@ Apk/
 Diseños/
 Trace/
 Informacion dada por Giselle (Claude)/
+Merit carpeta/
 *archive*/
 *Archive*/
 Lexend/*.zip
@@ -13,5 +14,6 @@ Lexend/Codigo lexend.txt
 index-*.html
 node_modules/
 dist/
+dist-dev/
 Info Kai/hoja-de-ruta-arquitectura.md
 Info Kai/idea-mega-proyecto.md

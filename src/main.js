@@ -8,13 +8,15 @@ import { abrirArchivoUri, abrirLink, exportarRespaldo, hasPendingLink } from './
 import { drawG, initMapEvents, ovSched, selPos, syncSel, tileDirtyAll } from './map/engine.js';
 import { fls, initMatrixEvents, mxRefreshActiveSrv, mxSyncSel } from './matrix/matrix.js';
 import { flo, flushAllTxt, fpClose, initSheetsAndToolbar, isTxt, openFull, sheets } from './ui/sheets.js';
-import { initMenuEvents, menu, openP } from './ui/menu.js';
+import { initMenuEvents, menu, openP, setFabOpen } from './ui/menu.js';
+import { initDevBench } from './dev/bench.js';
 
 // Register cross-module hooks on S.fn to avoid circular call dependencies
 Object.assign(S.fn, {
   save,
   menu,
   openP,
+  setFabOpen,
   sheets,
   flushAllTxt,
   openFull,
@@ -41,6 +43,7 @@ initMapEvents();
 initMatrixEvents();
 initSheetsAndToolbar();
 setupAndroidListeners();
+if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) initDevBench();
 
 window.addEventListener('error', e => {
   const m = String(e.message || '');
