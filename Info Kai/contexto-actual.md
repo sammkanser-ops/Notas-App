@@ -2,7 +2,7 @@
 
 > Documento compacto para abrir chats nuevos sin releer el historial completo de P1–P6 (que sigue archivado en `historial-rendimiento.md`).
 
-- **Versión actual:** `src/` → `index.html` (**`v1.5.1`** modular Vite — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
+- **Versión actual:** `src/` → `index.html` (**`v1.5.2`** modular Vite — 29-12-2026; monolito pre-Vite archivado localmente en `index-T.2.html`)
 - **Worker links cortos (Cloudflare + KV):** `https://notas-links.sammkanser-notas.workers.dev` (KV `notas-links-kv`, TTL 7 días, máx. 5 MB gzip, código en `cloudflare-worker/`)
 - **Repositorio GitHub:** `https://github.com/sammkanser-ops/Notas-App.git` (rama `main`)
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
@@ -113,6 +113,10 @@
 - **`v1.5.1` (tanda `T.5` — Fix hitbox del botón `+` + benchmark aislado `index-DEV-U.1.html`):**
   - **Bug del botón `+` (`src/ui/menu.js`, `src/styles/app.css`, `src/storage/fs.js`):** añadida regla única `#menu.fab-o .list{pointer-events:none}` (0 `box-shadow`, 0 `mask`) y helper `setFabOpen(on, immediate, waitForUp)` (registrado en `S.fn.setFabOpen` para `backButton` de Android). Al desplegar `#fabw` o cerrarlo por sub-botón / toque exterior (y también al cerrar `#tgp`), se retiene `.fab-o` hasta el primer `click` en fase de captura (dejando pasar clics ya dentro de `.bw`/`.md`) o `400 ms` tras `pointerup` sin fugas de listeners/timers y sin tocar `tap()` global.
   - **Benchmark de almacenamiento aislado (`index-DEV-U.1.html`, `src/dev/{bench,metrics}.js`, `scripts/sync-dev.mjs`, `vite.config.js`):** compilado con `npm.cmd run build:dev` (`__DEV_BUILD__ = true` solo en modo `devbench`, 100 % eliminado por *tree-shaking* en PROD; nunca escribe `index.html` ni inyecta marcador `APP_VER`). Aislamiento total en `K='notas_dev_u1'`, `IDB_NAME='notas_dev_u1_db'`, `ROOT='Notas_DEV_U1'`, `SYNC_CH='notas_dev_u1_sync'`, insignia roja fija y `APP_VER='1.5.1-dev-U.1'`. Incluye Suite Decisión SQLite (umbrales B.4: compactación 30k `<= 50 ms`, apertura 200 proy. `<= 2 s`, Kill & Reload `PASS`, frames `p95 <= 33 ms`), comparativa «Antes» vs T.4, generadores (50/200/500 proy., 10k/30k/80k trazos, macro 16S/16M), `.knts`, memoria/cuota y purga DEV (`22/22` tests Vitest en verde). — Kai
+- **`v1.5.2` (tanda `T.6` — Fase 1.5 ligera: RAM de `S.lastF`, compactación Web sin `cloneObj` y fixes DEV):**
+  - **FS (`src/storage/fs.js`):** reemplazado el string `json` completo en `S.lastF` (que retenía **73–86 MB** en RAM con 500 proyectos en PC/tablet) por huella compacta `hashStr()` (doble FNV-1a 32-bit + longitud, ~24 B por proyecto), bajando el consumo de `S.lastF` de MB a **KB**.
+  - **Web (`src/storage/web.js`):** eliminado el `cloneObj(p)` (`JSON.parse(JSON.stringify)`) redundante en `saveProjectTx()` y `migrateV1IfNeeded()` (IndexedDB `put()` ya clona de forma nativa), atacando el pico de `1.87–2.53 s` medido en Firefox con 30k trazos.
+  - **Benchmark (`src/dev/{bench,metrics}.js`):** `purgeAllDevData()` ahora espera flushes en vuelo y limpia `S.db`/`S.cur` antes de recargar; añadidos contadores monotónicos `journalTotal`/`compactTotal` y comparación por referencia de `lastCompact` para evitar que la ráfaga `80k` muestre `0.00 ms` tras saturar el buffer de 500 entradas; etiquetas de `S1` (`paso 200 proy.`) y `S2` (`última apertura N proy.`) aclaradas (`23/23` tests Vitest en verde). — Kai
 
 ### Cómo correr `index-DEV-U.1.html` sin tocar datos reales ni publicar DEV
 
@@ -127,6 +131,6 @@
 ## 4. Pendientes / próximos pasos
 
 - **`v1.3.6` / `v1.3.7` cerrados:** confirmados en tablet Android e instalador de PC recompilado (según `aviso-R.7-para-kai.md`).
-- **Pendientes próximos:** **T.6 (Fase 1.5 ligera — sin SQLite según `veredicto-U.1-tres-plataformas.md` de Merit):** (1) eliminar el string `json` completo en `S.lastF` de `src/storage/fs.js` (`73–86 MB` en RAM en PC/tablet), (2) eliminar `cloneObj()` (`JSON.parse(JSON.stringify)`) en `saveProjectTx()` de `src/storage/web.js` (pico `1.87–2.53 s` en Firefox con 30k trazos), (3) corregir `purgeAllDevData` y captura de `80k`/`coldLoad200Ms` en `src/dev/bench.js`. Después: pantalla de carga inicial (pendiente de diseño del usuario), icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
+- **Pendientes próximos:** re-medir `T.6` (`v1.5.2`) en Web/Firefox y tablet/PC con `index-DEV-U.1.html` si se desea confirmar la caída de RAM y compactación, `git push` de `v1.5.2` tras confirmación del usuario, pantalla de carga inicial (pendiente de diseño del usuario), icono `.ico` de PC desde `Logodelaapp.kra` si corresponde y **B.4** (botón «Abrir en app» desde la web en Android, `intent://` con fallback).
 
 — Kai

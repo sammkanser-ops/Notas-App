@@ -7,8 +7,10 @@ function st() {
     _st = {
       boot: null,
       journals: [],
+      journalTotal: 0,
       journalBytes: 0,
       compacts: [],
+      compactTotal: 0,
       compactBytes: 0,
       knts: null,
       baseline: null,
@@ -45,8 +47,10 @@ export function devResetMetrics(keepBoot = true) {
   const s = st();
   if (!keepBoot) s.boot = null;
   s.journals.length = 0;
+  s.journalTotal = 0;
   s.journalBytes = 0;
   s.compacts.length = 0;
+  s.compactTotal = 0;
   s.compactBytes = 0;
   s.knts = null;
   s.baseline = null;
@@ -62,6 +66,7 @@ export function devRecBoot(info) {
 
 export function devRecJournal(mainMs, ioMs, bytes) {
   const s = st();
+  s.journalTotal++;
   if (s.journals.length >= 4000) s.journals.shift();
   s.journals.push({ mainMs, ioMs, bytes: bytes || 0 });
   s.journalBytes += bytes || 0;
@@ -69,6 +74,7 @@ export function devRecJournal(mainMs, ioMs, bytes) {
 
 export function devRecCompact(info) {
   const s = st();
+  s.compactTotal++;
   if (s.compacts.length >= 500) s.compacts.shift();
   s.compacts.push(Object.assign({ at: Date.now() }, info));
   s.compactBytes += info.bytes || 0;
@@ -188,11 +194,11 @@ export function devGetMetrics() {
   const s = st();
   return {
     boot: s.boot,
-    journalCount: s.journals.length,
+    journalCount: s.journalTotal,
     journalBytes: s.journalBytes,
     journalMain: summarizeSamples(s.journals, 'mainMs'),
     journalIo: summarizeSamples(s.journals, 'ioMs'),
-    compactCount: s.compacts.length,
+    compactCount: s.compactTotal,
     compactBytes: s.compactBytes,
     compactMain: summarizeSamples(s.compacts, 'mainMs'),
     compactIo: summarizeSamples(s.compacts, 'ioMs'),

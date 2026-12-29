@@ -1216,6 +1216,50 @@ describe('storage T.4 — reliable atomic FS, incremental journal, Web IDB v2, a
     expect(loaded.projects[0].folders[0].strokes.length).toBe(1);
     expect(localStorage.getItem('notas_v1_jnl_emerg')).toBeNull();
   });
+
+  it('stores only compact hashes in S.lastF (no full JSON retained) and detects changes without cloneObj in saveProjectTx', async () => {
+    const mfs = createMockFS();
+    window.Capacitor = { isNativePlatform: () => true, Plugins: { Filesystem: mfs } };
+    const bigText = 'Linea de prueba para RAM '.repeat(400);
+    const p = { id: 'phash', name: 'HashOnly', tagId: '', folders: [{ id: 't1', kind: 'text', name: 'T', color: '#a46bc2', text: bigText, x: 0, y: 0, ins: 2, outs: 2 }], links: [], groups: [] };
+    mfs.putRaw('Notas/proyectos/' + fname(p), JSON.stringify(p));
+
+    S.db = await fsLoad();
+    S.FSOK = true;
+    const entry = S.lastF.get('phash');
+    expect(entry).toBeDefined();
+    expect(entry.json).toBeUndefined();
+    expect(typeof entry.hash).toBe('string');
+    expect(entry.hash.length).toBeLessThan(40);
+
+    // Settle initial norm() + meta.json once, then verify unchanged project causes 0 writes
+    S.fsDirty.add('phash');
+    await fsFlush(false);
+    const settledHash = S.lastF.get('phash').hash;
+    expect(settledHash.length).toBeLessThan(40);
+    expect(S.lastF.get('phash').json).toBeUndefined();
+
+    let writes = 0;
+    const origWrite = mfs.writeFile.bind(mfs);
+    mfs.writeFile = async opts => { writes++; return origWrite(opts); };
+    S.fsDirty.add('phash');
+    await fsFlush(false);
+    expect(writes).toBe(0);
+
+    // Modified project DOES trigger rewrite and updates hash cleanly
+    S.db.projects[0].folders[0].text += '!';
+    S.fsDirty.add('phash');
+    await fsFlush(false);
+    expect(writes).toBeGreaterThan(0);
+    expect(S.lastF.get('phash').hash).not.toBe(settledHash);
+    expect(S.lastF.get('phash').json).toBeUndefined();
+    mfs.writeFile = origWrite;
+
+    // Web saveProjectTx must not call redundant cloneObj (JSON.parse(JSON.stringify))
+    const webSrc = fs.readFileSync(path.join(root, 'src/storage/web.js'), 'utf8');
+    const txSlice = webSrc.slice(webSrc.indexOf('async function saveProjectTx'), webSrc.indexOf('async function deleteProjectTx'));
+    expect(txSlice).not.toContain('cloneObj(p)');
+  });
 });
 
 describe('menu FAB (+) hitbox guard (v1.5.1)', () => {
@@ -1311,7 +1355,7 @@ describe('built singlefile index.html', () => {
     const built = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const ref = fs.readFileSync(path.join(root, 'index-T.2.html'), 'utf8');
     expect(built).toContain('<title>Notas</title>');
-    expect(built).toMatch(/const APP_VER='1\.5\.1'/);
+    expect(built).toMatch(/const APP_VER='1\.5\.2'/);
     expect(built).toContain('notas_v1');
     expect(built).toContain('notas_db_v1');
     expect(built).not.toMatch(/notas_dev|Notas_DEV|#devBtn|#devP|__DEV_BUILD__|__DEV__|\[DEV/);
@@ -1339,7 +1383,7 @@ describe('built singlefile index.html', () => {
     const devHtml = fs.readFileSync(devPath, 'utf8');
     expect(devHtml).toContain('<title>[DEV U.1] Notas</title>');
     expect(devHtml).toContain('DEV U.1 · NO USAR CON DATOS REALES');
-    expect(devHtml).toContain('1.5.1-dev-U.1');
+    expect(devHtml).toContain('1.5.2-dev-U.1');
     expect(devHtml).toContain('notas_dev_u1');
     expect(devHtml).toContain('notas_dev_u1_db');
     expect(devHtml).toContain('Notas_DEV_U1');

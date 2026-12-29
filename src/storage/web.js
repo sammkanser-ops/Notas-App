@@ -352,7 +352,7 @@ async function migrateV1IfNeeded(ls, lsHas, lsTs) {
     const mp = buildMetaPayload(srcDb);
     ms.put(Object.assign({ k: 'app', rev: 1, updatedAt: now, tabId: TAB_ID }, mp));
     for (const p of srcDb.projects) {
-      ps.put({ id: p.id, rev: 1, updatedAt: now, tabId: TAB_ID, data: cloneObj(p) });
+      ps.put({ id: p.id, rev: 1, updatedAt: now, tabId: TAB_ID, data: p });
     }
     legacyCleanPending = true;
   } else {
@@ -371,7 +371,9 @@ async function saveProjectTx(p, clearJournalOnly = false) {
   const snapOpIds = clearJournalOnly
     ? null
     : new Set(wbJnlMem.filter(e => e && e.pid === p.id && e.opId).map(e => e.opId));
-  const snapshot = cloneObj(p);
+  // Pass p directly to IndexedDB put() (IDB already performs structured clone natively,
+  // avoiding redundant synchronous JSON.parse(JSON.stringify(p)) stalls on 30k+ strokes).
+  const snapshot = p;
   if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) _mainMs += performance.now() - _tStart;
   const now = Date.now();
   let conflict = false;

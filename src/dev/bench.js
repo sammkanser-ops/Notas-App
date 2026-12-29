@@ -365,7 +365,10 @@ async function measureColdReload() {
 async function getMemorySnapshot() {
   let lastFBytes = 0;
   for (const v of S.lastF.values()) {
-    if (v && typeof v.json === 'string') lastFBytes += v.json.length * 2;
+    if (v) {
+      if (typeof v.json === 'string') lastFBytes += v.json.length * 2;
+      else if (typeof v.hash === 'string') lastFBytes += (v.hash.length + (v.file ? v.file.length : 0)) * 2;
+    }
   }
   const wbMem = devGetWebMemStats();
   let heapUsedMB = null;
@@ -474,9 +477,11 @@ async function runLegacyVsT4Comparison(proj, drawF, burstCount = 12) {
 
   // 2. T.4 (v1.5.1): incremental journal per stroke + 1 compaction at end of burst
   S.cur = proj;
-  const compactsBefore = devGetMetrics().compactCount;
-  const jnlBefore = devGetMetrics().journalCount;
-  const jnlBytesBefore = devGetMetrics().journalBytes;
+  const mBefore = devGetMetrics();
+  const prevLastC = mBefore.lastCompact;
+  const compactsBefore = mBefore.compactCount;
+  const jnlBefore = mBefore.journalCount;
+  const jnlBytesBefore = mBefore.journalBytes;
 
   const stopT4Frames = startFrameMonitor();
   await nextFrame();
@@ -498,7 +503,7 @@ async function runLegacyVsT4Comparison(proj, drawF, burstCount = 12) {
   const t4Frames = stopT4Frames('T.4 (diario + compactación)');
 
   const mAfter = devGetMetrics();
-  const lastC = mAfter.compactCount > compactsBefore ? mAfter.lastCompact : null;
+  const lastC = (mAfter.compactCount > compactsBefore || mAfter.lastCompact !== prevLastC) ? mAfter.lastCompact : null;
   const legMainS = summarizeSamples(legMain);
   const legIoS = summarizeSamples(legIo);
   const t4JnlBytes = Math.max(0, mAfter.journalBytes - jnlBytesBefore) + ((lastC && lastC.bytes) || 0);
@@ -768,7 +773,10 @@ async function purgeAllDevData() {
   }
   const fs = getFS();
   if (fs && S.FSOK) {
+    try { await fsFlush(false); } catch (_) {}
     fsAbruptStopForTest();
+    S.db = { tags: [], projects: [] };
+    S.cur = null;
     for (const sub of ['proyectos', 'conflictos', 'respaldos', IMG]) {
       try {
         const list = (await fs.readdir({ path: ROOT + '/' + sub, directory: S.DIR })).files || [];
@@ -782,7 +790,10 @@ async function purgeAllDevData() {
       try { await fs.deleteFile({ path: ROOT + '/' + rootFile, directory: S.DIR }); } catch (_) {}
     }
   } else {
+    try { await webFlush(false); } catch (_) {}
     webAbruptStopForTest();
+    S.db = { tags: [], projects: [] };
+    S.cur = null;
   }
 
   try {
@@ -846,7 +857,7 @@ async function buildReportText() {
     '',
     '--- 1. UMBRALES DE DECISIÓN FASE 2 (SQLITE) ---',
     `• Compactación 30k (hilo principal <= 50 ms): ${fmt(m.suite.compactMain30kMs, 2)} ms` + (typeof m.suite.compactIo30kMs === 'number' ? ` (I/O async: ${fmt(m.suite.compactIo30kMs, 1)} ms)` : ''),
-    `• Apertura en frío 200 proy. (<= 2000 ms):    ${fmt(m.suite.coldLoad200Ms, 1)} ms`,
+    `• Apertura en frío (paso 200 proy. <= 2000 ms): ${fmt(m.suite.coldLoad200Ms, 1)} ms`,
     `• Kill & Reload (0 pérdida / 0 duplicados):   ${m.suite.killReloadStatus || '—'}`,
     `• Frames guardando 30k (p95 <= 33 ms):        ${fmt(m.suite.saveFrameP95Ms, 2)} ms` + (typeof m.suite.saveFrameMaxMs === 'number' ? ` (máx: ${fmt(m.suite.saveFrameMaxMs, 1)} ms)` : ''),
     `>>> VEREDICTO: ${verd.verdict}`,
@@ -858,7 +869,7 @@ async function buildReportText() {
 
   if (m.boot) {
     lines.push(
-      '--- 2. ÚLTIMA APERTURA EN FRÍO (fsLoad / webLoad) ---',
+      `--- 2. ÚLTIMA APERTURA EN FRÍO (${m.boot.projects} proy. — fsLoad / webLoad) ---`,
       `Backend: ${m.boot.backend} | Proyectos: ${m.boot.projects}`,
       `Total: ${fmt(m.boot.totalMs, 1)} ms | I/O lectura: ${fmt(m.boot.ioReadMs, 1)} ms | Hilo principal: ${fmt(m.boot.mainThreadMs, 1)} ms | Replay diario (${m.boot.journalEntries || 0} ops): ${fmt(m.boot.journalReplayMs, 2)} ms | norm(): ${fmt(m.boot.normMs, 1)} ms`,
       '',
@@ -903,7 +914,7 @@ async function buildReportText() {
 
   lines.push(
     '--- 7. MEMORIA RETENIDA Y CUOTA ---',
-    `S.lastF (${mem.lastFCount} copias JSON en RAM): ${fmt(mem.lastFMB, 2)} MB | wbJnlMem (${mem.wbJnlCount} ops): ${fmt(mem.wbJnlMB, 3)} MB`,
+    `S.lastF (${mem.lastFCount} hashes en RAM): ${fmt(mem.lastFMB, 3)} MB | wbJnlMem (${mem.wbJnlCount} ops): ${fmt(mem.wbJnlMB, 3)} MB`,
     `JS Heap: ${mem.heapUsedMB !== null ? fmt(mem.heapUsedMB, 1) + ' / ' + fmt(mem.heapTotalMB, 1) + ' MB' : 'N/D'} | Storage Quota: ${mem.quotaUsedMB !== null ? fmt(mem.quotaUsedMB, 1) + ' / ' + fmt(mem.quotaMaxMB, 0) + ' MB' : 'N/D'}`,
   );
   return lines.join('\n');

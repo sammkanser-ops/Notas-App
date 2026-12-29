@@ -4,10 +4,11 @@ export const ROOT = _IS_DEV ? 'Notas_DEV_U1' : 'Notas';
 export const IDB_NAME = _IS_DEV ? 'notas_dev_u1_db' : 'notas_db_v1';
 export const SYNC_CH = _IS_DEV ? 'notas_dev_u1_sync' : 'notas_v1_sync';
 export const IMG = 'imagenes';
-const PROD_APP_VER = '1.5.1';
+const PROD_APP_VER = '1.5.2';
 export const APP_VER = _IS_DEV ? PROD_APP_VER + '-dev-U.1' : PROD_APP_VER;
 export const PATCH = [
-  'Corregido el botón «+» del menú principal: mientras las opciones de creación están desplegadas (o al cerrarlas), los proyectos situados detrás quedan bloqueados para no abrirse por accidente.',
+  'Reducción drástica de memoria en PC y tablet: el seguimiento de archivos guardados ahora usa una huella compacta en vez de retener copias completas en RAM.',
+  'Compactación web mucho más rápida: eliminada la doble serialización JSON antes de guardar en IndexedDB.',
 ];
 
 export const KNTS_VER = 2;

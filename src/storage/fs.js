@@ -13,6 +13,20 @@ export const fname = p => (String(p.name || 'Proyecto').replace(/[\\/:*?"<>|\u00
 export const jname = pid => String(pid) + '.journal.ndjson';
 const isTmpName = nm => /\.tmp(\.[A-Za-z0-9_-]+)*$/i.test(String(nm || ''));
 
+// Compact dual-32-bit FNV-1a fingerprint so S.lastF never retains full JSON strings in RAM
+export function hashStr(s) {
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x01000193 >>> 0;
+  const str = String(s || '');
+  const n = str.length;
+  for (let i = 0; i < n; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((c << 5) ^ i), 0x85ebca6b) >>> 0;
+  }
+  return n + ':' + h1.toString(36) + ':' + h2.toString(36);
+}
+
 export function fsHasPendingJournal() {
   for (const v of jnlCount.values()) if (v > 0) return true;
   return false;
@@ -322,7 +336,7 @@ export async function fsLoad() {
   S.lastF.clear();
   for (const { p, nm, raw } of seen.values()) {
     projects.push(p);
-    S.lastF.set(p.id, { file: nm, json: raw });
+    S.lastF.set(p.id, { file: nm, hash: raw ? hashStr(raw) : '' });
   }
   const o = meta.order || [];
   projects.sort((a, b) => {
@@ -369,7 +383,7 @@ export async function fsLoad() {
           try { await fs.deleteFile({ path: ROOT + '/proyectos/' + l.file + '.bak', directory: S.DIR }); } catch (_) {}
         }
         try { await fs.deleteFile({ path: ROOT + '/proyectos/' + jname(p.id), directory: S.DIR }); } catch (_) {}
-        S.lastF.set(p.id, { file, json: j });
+        S.lastF.set(p.id, { file, hash: hashStr(j) });
       } catch (_) {
         S.fsDirty.add(p.id);
         S.fsNeedFix = true;
@@ -494,9 +508,9 @@ export function fsFlush(compactAll = false) {
           if (!full && l && !dirty.has(p.id) && !(doCompact && hasJnl)) continue;
           const seqSnap = jnlSeq.get(p.id) || 0;
           const _tm0 = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() : 0;
-          const file = fname(p), j = JSON.stringify(p);
+          const file = fname(p), j = JSON.stringify(p), h = hashStr(j);
           const renamed = !!(l && l.file && l.file !== file);
-          const changed = !l || l.json !== j || renamed || hasJnl;
+          const changed = !l || !l.hash || l.hash !== h || renamed || hasJnl;
           const _mainMs = typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ ? performance.now() - _tm0 : 0;
           if (!changed) continue;
 
@@ -528,7 +542,7 @@ export function fsFlush(compactAll = false) {
                 forceCompact = true;
               }
             }
-            S.lastF.set(p.id, { file, json: j });
+            S.lastF.set(p.id, { file, hash: h });
             if (typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__) {
               devRecCompact({ backend: 'FS', pid: p.id, mainMs: _mainMs, ioMs: performance.now() - _tio0, bytes: j.length });
             }
