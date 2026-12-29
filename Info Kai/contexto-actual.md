@@ -8,13 +8,17 @@
 - **GitHub Pages (en vivo):** `https://sammkanser-ops.github.io/Notas-App/`
 - **Git en este PC (PowerShell 5.1):** `& 'C:\Program Files\Git\cmd\git.exe'` (no usar `&&`/`||` en PowerShell 5.1; usar `;`).
 - **Comandos Vite / Vitest:** `npm.cmd run dev` (servidor local), `npm.cmd run build` (compila `app.html` con `vite-plugin-singlefile` y `scripts/sync-dist.mjs` escribe `dist/index.html` e `index.html`), `npm.cmd run build:dev` (genera `index-DEV-U.1.html` aislado sin tocar PROD), `npm.cmd test` (Vitest + jsdom).
-- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `Info Kai/contexto-actual.md`, `Info Kai/historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `Informacion dada por Giselle (Claude)/`, `Info Kai/hoja-de-ruta-arquitectura.md` e `Info Kai/idea-mega-proyecto.md`.
+- **Archivos rastreados en Git:** `src/`, `app.html`, `vite.config.js`, `scripts/sync-dist.mjs`, `scripts/sync-dev.mjs`, `tests/`, `package.json`, `package-lock.json`, `index.html`, `Info Kai/contexto-actual.md`, `Info Kai/historial-rendimiento.md`, `README.md`, `.gitignore`, `Lexend/OFL.txt`. Quedan excluidos `node_modules/`, `dist/`, `dist-dev/`, las copias locales `index-*.html`, `Apk/`, `Diseños/`, `Trace/`, `*archive*`, `Informacion dada por Giselle (Claude)/`, `Merit carpeta/`, `Info Kai/hoja-de-ruta-arquitectura.md` e `Info Kai/idea-mega-proyecto.md`.
 
 ---
 
 ## 1. Flujo y reglas de trabajo
 
-- **Roles:** el usuario lleva diseño, ideas y pruebas en PC/tablet/teléfono; **Kai** edita los módulos en `src/` (generando `index.html` vía Vite); **Giselle (Claude)** hace auditorías y deja planes en `Informacion dada por Giselle (Claude)/`.
+- **Roles:**
+  - **Usuario:** diseño, ideas, pruebas en PC/tablet/teléfono y decisiones finales.
+  - **Kai:** implementación en `src/` (Vite → `index.html`), builds, tests y Git.
+  - **Merit (coordinadora y auditora):** revisa código, reporta fallos/riesgos, convierte ideas en especificaciones y deja planes/avisos `.md` en `Merit carpeta/`.
+  - **Giselle (Claude — ayudante creativa e investigadora):** aporta ideas creativas, propuestas e investigación para futuros cambios en `Informacion dada por Giselle (Claude)/`.
 - **No programar hasta que se indique:** primero análisis/propuesta, esperar aprobación.
 - **Estilo:** respuestas breves, técnicas, sin relleno; firmar entradas de historial con `— Kai`.
 - **Entrega por versión:**
